@@ -123,13 +123,15 @@ fn kill_elevated(names: &[&str]) {
 }
 
 /// Relance cet exe en administrateur avec `args` (une seule fenêtre UAC),
-/// attend la fin et renvoie son code de sortie. Les arguments ne doivent pas
+/// attend la fin de CE processus seulement et renvoie son code de sortie.
+/// (Pas `Start-Process -Wait` : il attend aussi les processus enfants, donc
+/// le launcher relancé, et ne rendait jamais la main.) Les arguments ne doivent pas
 /// contenir d'apostrophe ni de guillemet (les noms de profils n'en ont pas).
 pub fn run_self_elevated(args: &[&str]) -> std::io::Result<i32> {
     let exe = std::env::current_exe()?;
     let arglist: String = args.iter().map(|a| format!("\"{a}\" ")).collect();
     let script = format!(
-        "try {{ $p = Start-Process -FilePath '{}' -ArgumentList '{}' -Verb RunAs -PassThru -Wait; exit $p.ExitCode }} catch {{ exit 99 }}",
+        "try {{ $p = Start-Process -FilePath '{}' -ArgumentList '{}' -Verb RunAs -PassThru; $p.WaitForExit(); exit $p.ExitCode }} catch {{ exit 99 }}",
         exe.display(),
         arglist.trim_end()
     );

@@ -59,7 +59,7 @@ impl Provider for Riot {
     fn has_session(&self) -> bool {
         let found = private_settings()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|s| s.contains("ssid"))
+            .map(|s| has_riot_session(&s))
             .unwrap_or(false);
         log::line(format!("  riot : session présente = {found}"));
         found
@@ -91,6 +91,28 @@ pub fn riot_structure_log() {
         let Some((key, value)) = t.split_once(':') else { continue };
         let shown = if key == "name" { format!("name: {}", value.trim()) } else { format!("{key}: <{} car.>", value.trim().len()) };
         log::line(format!("  {}{}", " ".repeat(indent), shown));
+    }
+}
+
+/// Session présente si le fichier contient un cookie `ssid` (ancien format)
+/// ou un `refresh_token` non vide (format actuel, sous psl.authorization).
+fn has_riot_session(yaml: &str) -> bool {
+    yaml.contains("ssid")
+        || yaml.lines().any(|l| {
+            l.trim()
+                .strip_prefix("refresh_token:")
+                .map(|v| v.trim().trim_matches('"').len() > 20)
+                .unwrap_or(false)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn session_detection() {
+        assert!(super::has_riot_session("psl:\n  authorization:\n    riot-client:\n      refresh_token: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9\n"));
+        assert!(!super::has_riot_session("psl:\n  authorization:\n    riot-client:\n      refresh_token: \"\"\n"));
+        assert!(super::has_riot_session("cookies:\n  - name: ssid\n"));
     }
 }
 
