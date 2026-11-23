@@ -150,35 +150,30 @@ impl eframe::App for App {
             self.confirm_delete = None;
         }
 
-        // ---------- Barre latérale ----------
+        // ---------- Barre latérale (compacte : logos seuls) ----------
         egui::SidePanel::left("nav")
-            .exact_width(210.0)
+            .exact_width(88.0)
             .resizable(false)
-            .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::same(16)))
+            .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(12, 16)))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(34.0)));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Account").strong().size(16.0).color(TEXT));
-                        ui.label(RichText::new("Switcher").size(13.0).color(MUTED));
-                    });
-                });
-                ui.add_space(24.0);
-                ui.label(RichText::new("LAUNCHERS").size(12.0).color(MUTED));
-                ui.add_space(6.0);
-                for i in 0..self.launchers.len() {
-                    let v = &self.launchers[i];
-                    let selected = i == self.selected;
-                    let resp = nav_item(ui, v.name, v.icon.as_ref(), v.profiles.len(), v.accent, selected);
-                    if resp.clicked() && !selected {
-                        self.selected = i;
-                        self.add = AddStep::Closed;
-                        self.confirm_delete = None;
+                ui.vertical_centered(|ui| {
+                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(40.0)))
+                        .on_hover_text("Account Switcher : 100 % local, sans connexion réseau");
+                    ui.add_space(20.0);
+                    for i in 0..self.launchers.len() {
+                        let v = &self.launchers[i];
+                        let selected = i == self.selected;
+                        let resp = nav_item(ui, v.name, v.icon.as_ref(), v.profiles.len(), v.accent, selected);
+                        if resp.clicked() && !selected {
+                            self.selected = i;
+                            self.add = AddStep::Closed;
+                            self.confirm_delete = None;
+                        }
+                        ui.add_space(4.0);
                     }
-                }
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                });
+                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                     ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED));
-                    ui.label(RichText::new("100 % local, sans connexion réseau").size(12.0).color(MUTED));
                 });
             });
 
@@ -459,8 +454,8 @@ fn nav_item(
     accent: Color32,
     selected: bool,
 ) -> egui::Response {
-    let h = if icon.is_some() { 48.0 } else { 40.0 };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::click());
+    // Tuile carrée : le logo au centre, le nombre de comptes en pastille.
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(60.0), egui::Sense::click());
     let p = ui.painter();
     let bg = if selected {
         CARD_HOVER
@@ -469,48 +464,35 @@ fn nav_item(
     } else {
         Color32::TRANSPARENT
     };
-    p.rect_filled(rect, CornerRadius::same(10), bg);
+    p.rect_filled(rect, CornerRadius::same(12), bg);
     if selected {
-        let bar = egui::Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 8.0), Vec2::new(3.0, 24.0));
-        p.rect_filled(bar, CornerRadius::same(2), VIOLET);
+        // Barre de sélection sur toute la hauteur de la tuile, collée au bord.
+        let bar = egui::Rect::from_min_max(rect.left_top() - Vec2::new(12.0, 0.0), rect.left_bottom() - Vec2::new(8.0, 0.0));
+        p.rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, VIOLET);
     }
+    let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(36.0));
     match icon {
-        // Logo du launcher à la place du nom.
-        // Logo du launcher + son nom à côté (sans nom, il restait un grand vide).
         Some(tex) => {
-            let r = egui::Rect::from_center_size(rect.left_center() + Vec2::new(30.0, 0.0), Vec2::splat(32.0));
             let tint = if selected || resp.hovered() { Color32::WHITE } else { Color32::from_gray(185) };
-            p.image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
-            p.text(
-                rect.left_center() + Vec2::new(56.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                name,
-                egui::FontId::proportional(14.5),
-                if selected { TEXT } else { MUTED },
-            );
+            p.image(tex.id(), icon_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
         }
         None => {
-            p.circle_filled(rect.left_center() + Vec2::new(18.0, 0.0), 5.0, accent);
-            p.text(
-                rect.left_center() + Vec2::new(32.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                name,
-                egui::FontId::proportional(14.5),
-                if selected { TEXT } else { MUTED },
-            );
+            // Pas d'icône trouvée : initiale du launcher.
+            p.circle_filled(rect.center(), 18.0, accent);
+            let initial = name.chars().next().unwrap_or('?').to_string();
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(18.0), Color32::BLACK);
         }
     }
-    p.text(
-        rect.right_center() - Vec2::new(12.0, 0.0),
-        egui::Align2::RIGHT_CENTER,
-        count.to_string(),
-        egui::FontId::proportional(12.5),
-        MUTED,
-    );
-    let label = name.to_string();
+    if count > 0 {
+        let c = rect.right_top() + Vec2::new(-10.0, 10.0);
+        p.circle_filled(c, 9.0, VIOLET);
+        p.text(c, egui::Align2::CENTER_CENTER, count.to_string(), egui::FontId::proportional(11.5), Color32::WHITE);
+    }
+    let label = format!("{name} ({count} compte{})", if count > 1 { "s" } else { "" });
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &label));
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
-    resp
+    resp.on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .with_focus_ring()
 }
 
 trait FocusRing {
