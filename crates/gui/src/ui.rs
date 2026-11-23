@@ -30,6 +30,8 @@ struct LauncherView {
     current: Option<String>,
     /// Icône lue dans le launcher installé (None si introuvable).
     icon: Option<egui::TextureHandle>,
+    /// Launcher détecté sur ce PC.
+    installed: bool,
 }
 
 /// Assistant « Ajouter un compte ».
@@ -43,8 +45,14 @@ enum AddStep {
 }
 
 pub struct App {
+    /// Tous les launchers connus de l'appli.
     launchers: Vec<LauncherView>,
-    selected: usize,
+    /// Ceux affichés dans la barre latérale (indices dans `launchers`), dans l'ordre.
+    shown: Vec<usize>,
+    /// Launcher ouvert (indice dans `launchers`).
+    selected: Option<usize>,
+    /// Écran « Ajouter un launcher » ouvert.
+    picker: bool,
     add: AddStep,
     new_name: String,
     confirm_delete: Option<String>,
@@ -75,13 +83,16 @@ impl App {
         );
         let launchers = all_providers()
             .iter()
-            .map(|p| LauncherView {
+            .map(|p| {
+                let src = p.icon_source();
+                LauncherView {
                 id: p.id(),
                 name: p.display_name(),
                 accent: if p.id() == "riot" { Color32::from_rgb(235, 0, 41) } else { Color32::from_rgb(200, 200, 210) },
                 profiles: Vec::new(),
                 current: None,
-                icon: p.icon_source().and_then(|exe| {
+                installed: src.is_some(),
+                icon: src.and_then(|exe| {
                     let rgba = crate::icon::exe_icon_rgba(&exe, 64)?;
                     Some(ctx.load_texture(
                         format!("icon-{}", p.id()),
@@ -89,11 +100,13 @@ impl App {
                         egui::TextureOptions::LINEAR,
                     ))
                 }),
-            })
+            }})
             .collect();
         let mut app = Self {
             launchers,
-            selected: 0,
+            shown: Vec::new(),
+            selected: None,
+            picker: false,
             add: AddStep::Closed,
             new_name: String::new(),
             confirm_delete: None,
@@ -101,8 +114,48 @@ impl App {
             busy: None,
             logo,
         };
+        if let Ok(store) = Store::open_default() {
+            for id in store.enabled_launchers() {
+                if let Some(i) = app.launchers.iter().position(|v| v.id == id) {
+                    app.shown.push(i);
+                }
+            }
+        }
+        app.selected = app.shown.first().copied();
+        app.picker = app.shown.is_empty();
         app.refresh();
         app
+    }
+
+    fn save_shown(&mut self) {
+        let ids: Vec<String> = self.shown.iter().map(|&i| self.launchers[i].id.to_string()).collect();
+        let r = Store::open_default().and_then(|s| s.set_enabled_launchers(&ids));
+        if let Err(e) = r {
+            self.status = Some((false, format!("Erreur : liste des launchers non enregistrée ({e})")));
+        }
+    }
+
+    fn add_launcher(&mut self, i: usize) {
+        if !self.shown.contains(&i) {
+            self.shown.push(i);
+            self.save_shown();
+        }
+        self.selected = Some(i);
+        self.picker = false;
+        self.add = AddStep::Closed;
+        self.confirm_delete = None;
+    }
+
+    fn remove_launcher(&mut self, i: usize) {
+        self.shown.retain(|&x| x != i);
+        self.save_shown();
+        if self.selected == Some(i) {
+            self.selected = self.shown.first().copied();
+        }
+        if self.shown.is_empty() {
+            self.picker = true;
+        }
+        self.status = Some((true, format!("{} retiré de la barre. Ses comptes restent sauvegardés.", self.launchers[i].name)));
     }
 
     fn refresh(&mut self) {
@@ -114,7 +167,8 @@ impl App {
     }
 
     fn start(&mut self, ctx: &egui::Context, action: Action) {
-        let v = &self.launchers[self.selected];
+        let Some(sel) = self.selected else { return };
+        let v = &self.launchers[sel];
         let (id, label) = (v.id, action.busy_label(v.name));
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
@@ -160,16 +214,33 @@ impl eframe::App for App {
                     ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(40.0)))
                         .on_hover_text("Account Switcher : 100 % local, sans connexion réseau");
                     ui.add_space(20.0);
-                    for i in 0..self.launchers.len() {
+                    let mut remove = None;
+                    for i in self.shown.clone() {
                         let v = &self.launchers[i];
-                        let selected = i == self.selected;
+                        let selected = !self.picker && Some(i) == self.selected;
                         let resp = nav_item(ui, v.name, v.icon.as_ref(), v.profiles.len(), v.accent, selected);
                         if resp.clicked() && !selected {
-                            self.selected = i;
+                            self.selected = Some(i);
+                            self.picker = false;
                             self.add = AddStep::Closed;
                             self.confirm_delete = None;
                         }
+                        resp.context_menu(|ui| {
+                            if ui.add_enabled(!busy, egui::Button::new("Retirer de la barre")).clicked() {
+                                remove = Some(i);
+                                ui.close();
+                            }
+                            ui.label(RichText::new("Les comptes restent sauvegardés.").size(12.0).color(MUTED));
+                        });
                         ui.add_space(4.0);
+                    }
+                    if let Some(i) = remove {
+                        self.remove_launcher(i);
+                    }
+                    if add_tile(ui, self.picker).clicked() && !self.picker {
+                        self.picker = true;
+                        self.add = AddStep::Closed;
+                        self.confirm_delete = None;
                     }
                 });
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
@@ -211,7 +282,16 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(Margin::same(24)))
             .show(ctx, |ui| {
-                let v = &self.launchers[self.selected];
+                let sel = match self.selected {
+                    Some(s) if !self.picker => s,
+                    _ => {
+                        if let Some(i) = self.picker_view(ui) {
+                            self.add_launcher(i);
+                        }
+                        return;
+                    }
+                };
+                let v = &self.launchers[sel];
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(v.name).size(26.0).strong().color(TEXT));
@@ -364,7 +444,112 @@ impl eframe::App for App {
     }
 }
 
+impl App {
+    /// Écran « Ajouter un launcher ». Renvoie le launcher choisi.
+    fn picker_view(&mut self, ui: &mut egui::Ui) -> Option<usize> {
+        let mut chosen = None;
+        let first = self.shown.is_empty();
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                let title = if first { "Bienvenue !" } else { "Ajouter un launcher" };
+                ui.label(RichText::new(title).size(26.0).strong().color(TEXT));
+                let sub = if first {
+                    "Choisis le launcher dont tu veux gérer les comptes. Tu pourras en ajouter d'autres avec le + à gauche."
+                } else {
+                    "Choisis un launcher à ajouter dans la barre de gauche."
+                };
+                ui.label(RichText::new(sub).color(MUTED));
+            });
+            if !first {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ghost_button(ui, "Annuler").clicked() {
+                        self.picker = false;
+                    }
+                });
+            }
+        });
+        ui.add_space(18.0);
+        let available: Vec<usize> = (0..self.launchers.len()).filter(|i| !self.shown.contains(i)).collect();
+        if available.is_empty() {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("Tous les launchers sont déjà ajoutés").size(18.0).color(TEXT));
+                ui.label(RichText::new("D'autres launchers arriveront dans les prochaines versions.").color(MUTED));
+            });
+            return None;
+        }
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for i in available {
+                let v = &self.launchers[i];
+                card(ui, false, |ui| {
+                    ui.horizontal(|ui| {
+                        launcher_icon(ui, v.name, v.icon.as_ref(), v.accent, 40.0);
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(v.name).size(16.0).strong().color(TEXT));
+                            let mut info = if v.installed { "Installé sur ce PC".to_string() } else { "Non détecté sur ce PC".to_string() };
+                            if !v.profiles.is_empty() {
+                                let n = v.profiles.len();
+                                info.push_str(&format!(" · {n} compte{} sauvegardé{}", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }));
+                            }
+                            ui.label(RichText::new(info).size(12.0).color(if v.installed { GREEN } else { MUTED }));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if primary_button(ui, "Ajouter").clicked() {
+                                chosen = Some(i);
+                            }
+                        });
+                    });
+                });
+                ui.add_space(8.0);
+            }
+        });
+        chosen
+    }
+}
+
 // ---------- Composants ----------
+
+/// Logo du launcher, ou son initiale sur une pastille de couleur.
+fn launcher_icon(ui: &mut egui::Ui, name: &str, icon: Option<&egui::TextureHandle>, accent: Color32, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let p = ui.painter();
+    match icon {
+        Some(tex) => {
+            p.image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        None => {
+            p.circle_filled(rect.center(), size / 2.0, accent);
+            let initial = name.chars().next().unwrap_or('?').to_string();
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(size * 0.5), Color32::BLACK);
+        }
+    }
+}
+
+/// Tuile « + » de la barre latérale : ouvre l'écran d'ajout de launcher.
+fn add_tile(ui: &mut egui::Ui, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(60.0), egui::Sense::click());
+    let p = ui.painter();
+    let hot = selected || resp.hovered();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(12), CARD_HOVER);
+        let bar = egui::Rect::from_min_max(rect.left_top() - Vec2::new(12.0, 0.0), rect.left_bottom() - Vec2::new(8.0, 0.0));
+        p.rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, VIOLET);
+    }
+    let inner = rect.shrink(10.0);
+    let color = if hot { FOCUS } else { BORDER };
+    p.rect_stroke(inner, CornerRadius::same(10), Stroke::new(1.5_f32, color), egui::StrokeKind::Inside);
+    let c = rect.center();
+    let col = if hot { Color32::WHITE } else { MUTED };
+    p.line_segment([c - Vec2::new(8.0, 0.0), c + Vec2::new(8.0, 0.0)], Stroke::new(2.0_f32, col));
+    p.line_segment([c - Vec2::new(0.0, 8.0), c + Vec2::new(0.0, 8.0)], Stroke::new(2.0_f32, col));
+    let label = "Ajouter un launcher";
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    resp.on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .with_focus_ring()
+}
 
 fn apply_theme(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();

@@ -80,6 +80,43 @@ impl Store {
         &self.root
     }
 
+    /// Launchers affichés dans la barre latérale, dans l'ordre choisi.
+    ///
+    /// Stockés dans `launchers.txt` (un id par ligne). Si le fichier n'existe
+    /// pas encore (ancienne version), on garde les launchers qui ont déjà des
+    /// comptes sauvegardés, pour ne rien faire disparaître.
+    pub fn enabled_launchers(&self) -> Vec<String> {
+        let known: Vec<&str> = crate::all_providers().iter().map(|p| p.id()).collect();
+        match fs::read_to_string(self.root.join(LAUNCHERS_FILE)) {
+            Ok(text) => {
+                let mut out: Vec<String> = Vec::new();
+                for id in text.lines().map(str::trim) {
+                    if known.contains(&id) && !out.iter().any(|o| o == id) {
+                        out.push(id.to_string());
+                    }
+                }
+                out
+            }
+            Err(_) => {
+                let out: Vec<String> = known
+                    .iter()
+                    .filter(|id| !self.list(id).unwrap_or_default().is_empty())
+                    .map(|id| id.to_string())
+                    .collect();
+                let _ = self.set_enabled_launchers(&out);
+                out
+            }
+        }
+    }
+
+    /// Enregistre la liste des launchers affichés (les comptes ne sont jamais touchés).
+    pub fn set_enabled_launchers(&self, ids: &[String]) -> Result<()> {
+        let mut text = ids.join("\n");
+        text.push('\n');
+        fs::write(self.root.join(LAUNCHERS_FILE), text)?;
+        Ok(())
+    }
+
     fn profile_dir(&self, provider: &str, name: &str) -> PathBuf {
         self.root.join("profiles").join(provider).join(name)
     }
@@ -288,6 +325,7 @@ impl Store {
 
 const FORMAT_FILE: &str = "format.txt";
 const FORMAT_VERSION: &str = "2";
+const LAUNCHERS_FILE: &str = "launchers.txt";
 const ENC_EXT: &str = "dpapi";
 
 /// Emplacement d'un élément dans un profil : dossier `key`, fichier chiffré
@@ -432,6 +470,24 @@ mod tests {
         fn processes(&self) -> &'static [&'static str] { &[] }
         fn launch_target(&self) -> (String, Vec<String>) { ("true".into(), vec![]) }
         fn clear_session(&self) -> Result<()> { Ok(()) }
+    }
+
+    #[test]
+    fn enabled_launchers_list() {
+        let tmp = std::env::temp_dir().join(format!("as-test-launchers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        // Ancienne version avec des comptes Riot : Riot reste affiché.
+        fs::create_dir_all(tmp.join("profiles/riot/moi")).unwrap();
+        let store = Store::open(&tmp).unwrap();
+        assert_eq!(store.enabled_launchers(), vec!["riot"]);
+        store.set_enabled_launchers(&["epic".into(), "riot".into(), "inconnu".into()]).unwrap();
+        assert_eq!(store.enabled_launchers(), vec!["epic", "riot"]);
+        store.set_enabled_launchers(&[]).unwrap();
+        assert!(store.enabled_launchers().is_empty());
+        // Première utilisation : rien.
+        let fresh = Store::open(tmp.join("neuf")).unwrap();
+        assert!(fresh.enabled_launchers().is_empty());
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
