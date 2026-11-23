@@ -13,13 +13,14 @@ const BG: Color32 = Color32::from_rgb(15, 16, 32);
 const SIDEBAR: Color32 = Color32::from_rgb(21, 23, 43);
 const CARD: Color32 = Color32::from_rgb(28, 31, 56);
 const CARD_HOVER: Color32 = Color32::from_rgb(36, 40, 70);
-const BORDER: Color32 = Color32::from_rgb(46, 50, 84);
+const BORDER: Color32 = Color32::from_rgb(78, 84, 130);
+const FOCUS: Color32 = Color32::from_rgb(167, 139, 250);
 const TEXT: Color32 = Color32::from_rgb(232, 234, 246);
 const MUTED: Color32 = Color32::from_rgb(140, 145, 180);
 const VIOLET: Color32 = Color32::from_rgb(124, 58, 237);
 const BLUE: Color32 = Color32::from_rgb(37, 99, 235);
 const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
-const RED: Color32 = Color32::from_rgb(239, 68, 68);
+const RED: Color32 = Color32::from_rgb(220, 38, 38);
 
 struct LauncherView {
     id: &'static str,
@@ -48,7 +49,7 @@ pub struct App {
     new_name: String,
     confirm_delete: Option<String>,
     status: Option<(bool, String)>,
-    busy: Option<(String, mpsc::Receiver<String>)>,
+    busy: Option<(String, mpsc::Receiver<String>, std::time::Instant)>,
     logo: egui::TextureHandle,
 }
 
@@ -121,12 +122,12 @@ impl App {
             let _ = tx.send(action.run(id));
             ctx.request_repaint();
         });
-        self.busy = Some((label, rx));
+        self.busy = Some((label, rx, std::time::Instant::now()));
         self.confirm_delete = None;
     }
 
     fn poll(&mut self) {
-        let Some((_, rx)) = &self.busy else { return };
+        let Some((_, rx, _)) = &self.busy else { return };
         let msg = match rx.try_recv() {
             Ok(m) => m,
             Err(mpsc::TryRecvError::Empty) => return,
@@ -144,6 +145,10 @@ impl eframe::App for App {
         self.poll();
         let busy = self.busy.is_some();
         let mut action: Option<Action> = None;
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.add = AddStep::Closed;
+            self.confirm_delete = None;
+        }
 
         // ---------- Barre latérale ----------
         egui::SidePanel::left("nav")
@@ -159,7 +164,7 @@ impl eframe::App for App {
                     });
                 });
                 ui.add_space(24.0);
-                ui.label(RichText::new("LAUNCHERS").size(11.0).color(MUTED));
+                ui.label(RichText::new("LAUNCHERS").size(12.0).color(MUTED));
                 ui.add_space(6.0);
                 for i in 0..self.launchers.len() {
                     let v = &self.launchers[i];
@@ -172,8 +177,8 @@ impl eframe::App for App {
                     }
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(11.0).color(MUTED));
-                    ui.label(RichText::new("100 % local · aucune connexion réseau").size(11.0).color(MUTED));
+                    ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED));
+                    ui.label(RichText::new("100 % local, sans connexion réseau").size(12.0).color(MUTED));
                 });
             });
 
@@ -181,8 +186,15 @@ impl eframe::App for App {
         egui::TopBottomPanel::bottom("status")
             .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(16, 8)))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| match (&self.busy, &self.status) {
-                    (Some((label, _)), _) => {
+                // Pas de roue qui clignote pour les actions quasi instantanées.
+                let show_busy = self.busy.as_ref().filter(|(_, _, t)| t.elapsed().as_millis() >= 250);
+                if let Some((_, _, t)) = &self.busy {
+                    if t.elapsed().as_millis() < 250 {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(260));
+                    }
+                }
+                ui.horizontal(|ui| match (show_busy, &self.status) {
+                    (Some((label, _, _)), _) => {
                         ui.add(egui::Spinner::new().color(VIOLET));
                         ui.label(RichText::new(label).color(TEXT));
                     }
@@ -190,6 +202,9 @@ impl eframe::App for App {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                         ui.painter().circle_filled(rect.center(), 4.0, if *ok { GREEN } else { RED });
                         ui.label(RichText::new(msg).color(TEXT));
+                    }
+                    (None, _) if self.busy.is_some() => {
+                        ui.label(RichText::new(" ").color(MUTED));
                     }
                     (None, None) => {
                         ui.label(RichText::new("Prêt.").color(MUTED));
@@ -216,6 +231,7 @@ impl eframe::App for App {
                             if primary_button(ui, "+  Ajouter un compte").clicked() {
                                 self.add = AddStep::Intro;
                                 self.new_name.clear();
+                                self.confirm_delete = None;
                             }
                         });
                     });
@@ -236,7 +252,7 @@ impl eframe::App for App {
                                          3. Reviens ici pour donner un nom au compte.",
                                         v.name
                                     )).color(MUTED));
-                                    ui.add_space(10.0);
+                                    ui.add_space(12.0);
                                     ui.horizontal(|ui| {
                                         if primary_button(ui, "Ouvrir l'écran de connexion").clicked() {
                                             action = Some(Action::NewAccount);
@@ -257,11 +273,12 @@ impl eframe::App for App {
                                         "Une fois connecté dans {}, donne-lui un nom et sauvegarde.",
                                         v.name
                                     )).color(MUTED));
-                                    ui.add_space(10.0);
+                                    ui.add_space(12.0);
+                                    ui.label(RichText::new("Nom du compte").strong().color(TEXT));
                                     ui.horizontal(|ui| {
                                         let edit = ui.add(
                                             egui::TextEdit::singleline(&mut self.new_name)
-                                                .hint_text("Pseudo du compte")
+                                                .hint_text("ex. : Malesteak")
                                                 .desired_width(220.0)
                                                 .margin(Margin::symmetric(10, 7)),
                                         );
@@ -300,9 +317,12 @@ impl eframe::App for App {
                                 ui.horizontal(|ui| {
                                     avatar(ui, &name, active);
                                     ui.add_space(8.0);
+                                    let confirming = self.confirm_delete.as_deref() == Some(name.as_str());
+                                    let reserve = if confirming { 430.0 } else { 190.0 };
                                     ui.vertical(|ui| {
+                                        ui.set_max_width((ui.available_width() - reserve).max(80.0));
                                         ui.add_space(2.0);
-                                        ui.label(RichText::new(&name).size(16.0).strong().color(TEXT));
+                                        ui.add(egui::Label::new(RichText::new(&name).size(16.0).strong().color(TEXT)).truncate());
                                         if active {
                                             ui.label(RichText::new("Connecté").size(12.0).color(GREEN));
                                         } else {
@@ -310,20 +330,20 @@ impl eframe::App for App {
                                         }
                                     });
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if self.confirm_delete.as_deref() == Some(name.as_str()) {
-                                            if danger_button(ui, "Supprimer").clicked() {
+                                        if confirming {
+                                            if danger_button(ui, "Supprimer le compte").clicked() {
                                                 action = Some(Action::Delete(name.clone()));
                                             }
-                                            if ghost_button(ui, "Annuler").clicked() {
+                                            if ghost_button(ui, "Garder").clicked() {
                                                 self.confirm_delete = None;
                                             }
-                                            ui.label(RichText::new("Supprimer ce compte ?").color(MUTED));
+                                            ui.label(RichText::new("Effacer cette sauvegarde ?").color(TEXT));
                                         } else {
-                                            if ghost_button(ui, "🗑").on_hover_text("Supprimer").clicked() {
+                                            if trash_button(ui, &format!("Supprimer « {name} »")).clicked() {
                                                 self.confirm_delete = Some(name.clone());
                                             }
                                             if active {
-                                                ui.label(RichText::new("Actif").color(MUTED));
+                                                active_pill(ui);
                                             } else if primary_button(ui, "Basculer").clicked() {
                                                 action = Some(Action::Switch(name.clone()));
                                             }
@@ -331,12 +351,12 @@ impl eframe::App for App {
                                     });
                                 });
                             });
-                            ui.add_space(10.0);
+                            ui.add_space(8.0);
                         }
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new("Astuce : ne clique jamais sur « Se déconnecter » dans le launcher, ça invalide le compte sauvegardé.")
-                                .size(11.5)
+                                .size(12.5)
                                 .color(MUTED),
                         );
                     });
@@ -364,8 +384,9 @@ fn apply_theme(ctx: &egui::Context) {
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        s.spacing.button_padding = Vec2::new(14.0, 7.0);
+        s.spacing.item_spacing = Vec2::new(8.0, 8.0);
+        s.spacing.interact_size.y = 36.0;
+        s.spacing.button_padding = Vec2::new(16.0, 8.0);
     });
 }
 
@@ -402,8 +423,10 @@ fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
         egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
             .fill(fill)
             .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(8)),
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(0.0, 36.0)),
     )
+    .with_focus_ring()
 }
 
 fn ghost_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
@@ -411,8 +434,10 @@ fn ghost_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
         egui::Button::new(RichText::new(text).color(TEXT))
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(CornerRadius::same(8)),
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(0.0, 36.0)),
     )
+    .with_focus_ring()
 }
 
 fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
@@ -420,8 +445,10 @@ fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
         egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
             .fill(RED)
             .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(8)),
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(0.0, 36.0)),
     )
+    .with_focus_ring()
 }
 
 fn nav_item(
@@ -472,8 +499,74 @@ fn nav_item(
         egui::FontId::proportional(12.5),
         MUTED,
     );
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label = name.to_string();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &label));
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
     if icon.is_some() { resp.on_hover_text(name) } else { resp }
+}
+
+trait FocusRing {
+    fn with_focus_ring(self) -> Self;
+}
+
+impl FocusRing for egui::Response {
+    /// Anneau visible quand le contrôle a le focus clavier (Tab).
+    fn with_focus_ring(self) -> Self {
+        if self.has_focus() {
+            self.ctx.layer_painter(self.layer_id).rect_stroke(
+                self.rect.expand(2.0),
+                CornerRadius::same(10),
+                Stroke::new(2.0_f32, FOCUS),
+                egui::StrokeKind::Outside,
+            );
+        }
+        self
+    }
+}
+
+/// Bouton icône « corbeille » dessiné en vecteur (pas d'emoji), avec un nom
+/// accessible et une info-bulle.
+fn trash_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
+    let hovered = resp.hovered() || resp.has_focus();
+    let p = ui.painter();
+    p.rect(
+        rect,
+        CornerRadius::same(8),
+        if hovered { Color32::from_rgb(60, 24, 32) } else { Color32::TRANSPARENT },
+        Stroke::new(1.0_f32, if hovered { RED } else { BORDER }),
+        egui::StrokeKind::Inside,
+    );
+    let c = if hovered { Color32::from_rgb(252, 165, 165) } else { MUTED };
+    let st = Stroke::new(1.6_f32, c);
+    let o = rect.center();
+    let v = |x: f32, y: f32| o + Vec2::new(x, y);
+    p.line_segment([v(-7.0, -5.0), v(7.0, -5.0)], st); // couvercle
+    p.line_segment([v(-2.5, -8.0), v(2.5, -8.0)], st); // poignée
+    p.line_segment([v(-2.5, -8.0), v(-2.5, -5.0)], st);
+    p.line_segment([v(2.5, -8.0), v(2.5, -5.0)], st);
+    p.line_segment([v(-5.5, -5.0), v(-4.5, 8.0)], st); // cuve
+    p.line_segment([v(5.5, -5.0), v(4.5, 8.0)], st);
+    p.line_segment([v(-4.5, 8.0), v(4.5, 8.0)], st);
+    p.line_segment([v(-1.8, -2.0), v(-1.5, 5.0)], st);
+    p.line_segment([v(1.8, -2.0), v(1.5, 5.0)], st);
+    let label = label.to_string();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    resp.on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .with_focus_ring()
+}
+
+/// Pastille « Compte actif » (texte + couleur, pas la couleur seule).
+fn active_pill(ui: &mut egui::Ui) {
+    Frame::new()
+        .fill(Color32::from_rgb(20, 60, 40))
+        .stroke(Stroke::new(1.0_f32, GREEN))
+        .corner_radius(CornerRadius::same(18))
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.label(RichText::new("Compte actif").color(Color32::from_rgb(187, 247, 208)).strong());
+        });
 }
 
 fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
