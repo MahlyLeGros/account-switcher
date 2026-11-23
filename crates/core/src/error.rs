@@ -16,6 +16,10 @@ pub enum Error {
     NoDataDir,
     #[error("nom de profil invalide : {0}")]
     InvalidName(String),
+    #[error("aucun compte connecté dans {0} : connecte-toi en cochant « se souvenir de moi », puis réessaie")]
+    NotLoggedIn(String),
+    #[error("{0} a oublié ce compte : connecte-toi une fois dessus dans le launcher en cochant « se souvenir de moi », puis sauvegarde-le à nouveau")]
+    AccountForgotten(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

@@ -160,6 +160,7 @@ impl Store {
         if provider.id() == "riot" {
             providers::riot_structure_log();
         }
+        provider.diagnose_extra();
         log::line(format!("processus en cours : {:?}", process::which_running(provider.processes())));
     }
 
@@ -173,6 +174,21 @@ impl Store {
 
     fn save_inner(&self, provider: &dyn Provider, name: &str) -> Result<()> {
         validate_name(name)?;
+        if provider.account_based() {
+            let account = provider
+                .remembered_account()
+                .ok_or_else(|| Error::NotLoggedIn(provider.display_name().into()))?;
+            let dest = self.profile_dir(provider.id(), name);
+            if dest.exists() {
+                fs::remove_dir_all(&dest)?;
+            }
+            fs::create_dir_all(&dest)?;
+            fs::write(dest.join(format!("{ACCOUNT_KEY}.{ENC_EXT}")), crypto::protect(account.as_bytes())?)?;
+            write_format(&dest)?;
+            log::line(format!("  compte {} retenu (chiffré)", providers::mask(&account)));
+            self.set_current(provider.id(), Some(name))?;
+            return Ok(());
+        }
         let items = provider.session_items()?;
         for it in &items {
             log::line(format!("  source : {}", log::describe(&it.path)));
@@ -223,6 +239,10 @@ impl Store {
     /// quitter un compte, on recopie ses fichiers actuels dans son profil
     /// pour que la copie sauvegardée reste valide. Le launcher doit être fermé.
     fn refresh_current(&self, provider: &dyn Provider) -> Result<()> {
+        if provider.account_based() {
+            // Le launcher garde lui-même la session de chaque compte.
+            return Ok(());
+        }
         let Some(cur) = self.current(provider.id()) else {
             log::line("  aucun profil actif connu, pas de mise à jour");
             return Ok(());
@@ -272,6 +292,19 @@ impl Store {
         log::line(format!("  profil : {}", log::describe(&src)));
         if !src.exists() {
             return Err(Error::ProfileNotFound { provider: provider.id().into(), name: name.into() });
+        }
+        if provider.account_based() {
+            let account = String::from_utf8(crypto::unprotect(&fs::read(src.join(format!("{ACCOUNT_KEY}.{ENC_EXT}")))?)?)
+                .map_err(|_| Error::OutdatedProfile(name.into()))?;
+            log::line("  fermeture du launcher…");
+            if !process::kill_all(provider.processes()) {
+                return Err(Error::LauncherStillRunning(provider.display_name().into()));
+            }
+            provider.select_account(&account)?;
+            self.set_current(provider.id(), Some(name))?;
+            let (target, args) = provider.launch_target();
+            process::launch(&target, &args)?;
+            return Ok(());
         }
         let items = provider.session_items()?;
         if !items.iter().any(|it| stored(&src, it.key).exists()) {
@@ -325,6 +358,8 @@ impl Store {
 
 const FORMAT_FILE: &str = "format.txt";
 const FORMAT_VERSION: &str = "2";
+/// Profils des launchers `account_based` : nom du compte (chiffré).
+const ACCOUNT_KEY: &str = "account.txt";
 const LAUNCHERS_FILE: &str = "launchers.txt";
 const ENC_EXT: &str = "dpapi";
 
@@ -470,6 +505,45 @@ mod tests {
         fn processes(&self) -> &'static [&'static str] { &[] }
         fn launch_target(&self) -> (String, Vec<String>) { ("true".into(), vec![]) }
         fn clear_session(&self) -> Result<()> { Ok(()) }
+    }
+
+    struct FakeAccounts(std::cell::RefCell<Option<String>>);
+    impl Provider for FakeAccounts {
+        fn id(&self) -> &'static str { "fakeacc" }
+        fn display_name(&self) -> &'static str { "FakeAcc" }
+        fn session_items(&self) -> Result<Vec<SessionItem>> { Ok(vec![]) }
+        fn diagnostic_dirs(&self) -> Vec<PathBuf> { vec![] }
+        fn processes(&self) -> &'static [&'static str] { &[] }
+        fn launch_target(&self) -> (String, Vec<String>) { ("true".into(), vec![]) }
+        fn clear_session(&self) -> Result<()> { *self.0.borrow_mut() = None; Ok(()) }
+        fn account_based(&self) -> bool { true }
+        fn remembered_account(&self) -> Option<String> { self.0.borrow().clone() }
+        fn select_account(&self, a: &str) -> Result<()> { *self.0.borrow_mut() = Some(a.into()); Ok(()) }
+    }
+
+    #[test]
+    fn account_based_save() {
+        let tmp = std::env::temp_dir().join(format!("as-test-acc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let store = Store::open(&tmp).unwrap();
+        let p = FakeAccounts(std::cell::RefCell::new(None));
+        assert!(matches!(store.save_current(&p, "a"), Err(Error::NotLoggedIn(_))));
+        *p.0.borrow_mut() = Some("compte_a".into());
+        store.save_current(&p, "a").unwrap();
+        let prof = store.profile_dir("fakeacc", "a");
+        assert!(prof.join("account.txt.dpapi").exists());
+        assert!(!fs::read(prof.join("account.txt.dpapi")).unwrap().windows(8).any(|w| w == b"compte_a"));
+        *p.0.borrow_mut() = Some("compte_b".into());
+        store.save_current(&p, "b").unwrap();
+        let acc = |name: &str| {
+            let dir = store.profile_dir("fakeacc", name);
+            String::from_utf8(crypto::unprotect(&fs::read(dir.join("account.txt.dpapi")).unwrap()).unwrap()).unwrap()
+        };
+        assert_eq!(acc("a"), "compte_a");
+        // la bascule choisit le bon compte (lancement factice ignoré)
+        let _ = store.switch_inner(&p, "a");
+        assert_eq!(p.0.borrow().as_deref(), Some("compte_a"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -188,3 +188,68 @@ pub fn launch(target: &str, args: &[String]) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Lit une valeur texte ou nombre du registre (via `reg query`), None si absente.
+pub fn reg_query(key: &str, value: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let o = hidden("reg").args(["query", key, "/v", value]).output().ok()?;
+        if !o.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        parse_reg_query(&text, value)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, value);
+        None
+    }
+}
+
+/// Écrit une valeur du registre de l'utilisateur. `kind` : "REG_SZ" ou "REG_DWORD".
+pub fn reg_set(key: &str, value: &str, kind: &str, data: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let o = hidden("reg").args(["add", key, "/v", value, "/t", kind, "/d", data, "/f"]).output()?;
+        if !o.status.success() {
+            return Err(std::io::Error::other(format!(
+                "reg add {value} a échoué : {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            )));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, value, kind, data);
+        Ok(())
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_reg_query(text: &str, value: &str) -> Option<String> {
+    for line in text.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix(value) else { continue };
+        let mut parts = rest.trim_start().splitn(2, char::is_whitespace);
+        let kind = parts.next()?;
+        if !kind.starts_with("REG_") {
+            continue;
+        }
+        let data = parts.next().unwrap_or("").trim().to_string();
+        return Some(data);
+    }
+    None
+}
+
+#[cfg(test)]
+mod reg_tests {
+    #[test]
+    fn parse() {
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\r\n    AutoLoginUser    REG_SZ    mon_compte\r\n\r\n";
+        assert_eq!(super::parse_reg_query(out, "AutoLoginUser").as_deref(), Some("mon_compte"));
+        let empty = "    AutoLoginUser    REG_SZ    \r\n";
+        assert_eq!(super::parse_reg_query(empty, "AutoLoginUser").as_deref(), Some(""));
+    }
+}

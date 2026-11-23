@@ -88,7 +88,13 @@ impl App {
                 LauncherView {
                 id: p.id(),
                 name: p.display_name(),
-                accent: if p.id() == "riot" { Color32::from_rgb(235, 0, 41) } else { Color32::from_rgb(200, 200, 210) },
+                accent: match p.id() {
+                    "riot" => Color32::from_rgb(235, 0, 41),
+                    "steam" => Color32::from_rgb(102, 192, 244),
+                    "battlenet" => Color32::from_rgb(20, 140, 255),
+                    "ubisoft" => Color32::from_rgb(120, 100, 255),
+                    _ => Color32::from_rgb(200, 200, 210),
+                },
                 profiles: Vec::new(),
                 current: None,
                 installed: src.is_some(),
@@ -469,7 +475,9 @@ impl App {
             }
         });
         ui.add_space(18.0);
-        let available: Vec<usize> = (0..self.launchers.len()).filter(|i| !self.shown.contains(i)).collect();
+        let mut available: Vec<usize> = (0..self.launchers.len()).filter(|i| !self.shown.contains(i)).collect();
+        // Les launchers installés d'abord.
+        available.sort_by_key(|&i| !self.launchers[i].installed);
         if available.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {

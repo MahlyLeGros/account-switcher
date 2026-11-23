@@ -1,13 +1,19 @@
 //! Un `Provider` décrit un launcher : où sont ses fichiers de session,
 //! quels processus fermer, et comment le relancer.
 
+mod battlenet;
 mod epic;
 mod riot;
+mod steam;
+mod ubisoft;
 
 use std::path::PathBuf;
 
 pub use epic::{session_fingerprint, Epic};
+pub use battlenet::BattleNet;
 pub use riot::{riot_structure_log, Riot};
+pub use steam::Steam;
+pub use ubisoft::Ubisoft;
 
 /// Un fichier ou dossier de session. `key` est le nom de la copie dans le profil.
 pub struct SessionItem {
@@ -49,10 +55,27 @@ pub trait Provider {
     fn clear_session(&self) -> crate::Result<()>;
     /// Cible à lancer après la bascule (URI ou exécutable) et ses arguments.
     fn launch_target(&self) -> (String, Vec<String>);
+
+    /// Vrai pour les launchers qui gardent eux-mêmes plusieurs comptes en
+    /// mémoire (Steam, Battle.net) : on ne copie aucun fichier de session,
+    /// on retient seulement QUEL compte le launcher doit ouvrir.
+    fn account_based(&self) -> bool {
+        false
+    }
+    /// Compte actuellement choisi dans le launcher (launchers `account_based`).
+    fn remembered_account(&self) -> Option<String> {
+        None
+    }
+    /// Demande au launcher (fermé) d'ouvrir ce compte au prochain démarrage.
+    fn select_account(&self, _account: &str) -> crate::Result<()> {
+        Ok(())
+    }
+    /// Lignes de diagnostic propres au launcher (jamais de jeton ni d'e-mail en clair).
+    fn diagnose_extra(&self) {}
 }
 
 pub fn all_providers() -> Vec<Box<dyn Provider>> {
-    vec![Box::new(Epic), Box::new(Riot)]
+    vec![Box::new(Epic), Box::new(Riot), Box::new(Steam), Box::new(BattleNet), Box::new(Ubisoft)]
 }
 
 pub fn find(id: &str) -> crate::Result<Box<dyn Provider>> {
@@ -64,4 +87,24 @@ pub fn find(id: &str) -> crate::Result<Box<dyn Provider>> {
 
 pub(crate) fn local_app_data() -> crate::Result<PathBuf> {
     dirs::data_local_dir().ok_or(crate::Error::NoDataDir)
+}
+
+/// Premier exe existant parmi des chemins relatifs à Program Files (x86) / Program Files.
+pub(crate) fn find_program(rel: &[&str]) -> Option<PathBuf> {
+    let mut roots = vec![];
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Ok(v) = std::env::var(var) {
+            roots.push(PathBuf::from(v));
+        }
+    }
+    roots.push(PathBuf::from(r"C:\Program Files (x86)"));
+    roots.push(PathBuf::from(r"C:\Program Files"));
+    rel.iter().flat_map(|r| roots.iter().map(move |root| root.join(r))).find(|p| p.exists())
+}
+
+/// Masque un identifiant pour le journal : « ma***@gmail.com », « ab*** ».
+pub(crate) fn mask(id: &str) -> String {
+    let (user, domain) = id.split_once('@').map(|(u, d)| (u, format!("@{d}"))).unwrap_or((id, String::new()));
+    let keep: String = user.chars().take(2).collect();
+    format!("{keep}***{domain}")
 }
