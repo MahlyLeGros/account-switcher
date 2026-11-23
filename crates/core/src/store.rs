@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::providers::{self, Provider};
-use crate::{log, process, Error, Result};
+use crate::{crypto, log, process, Error, Result};
 
 pub struct Store {
     root: PathBuf,
@@ -57,6 +57,20 @@ impl Store {
                         || dir.join("WindowsEditor_GameUserSettings.ini").exists())
                 {
                     let _ = write_format(&dir);
+                }
+            }
+        }
+        // Format 2 : chiffrement des sauvegardes en clair (DPAPI).
+        for provider in ["epic", "riot"] {
+            for name in self.list(provider).unwrap_or_default() {
+                let dir = self.root.join("profiles").join(provider).join(&name);
+                match encrypt_in_place(&dir) {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        let _ = write_format(&dir);
+                        log::line(format!("migration {provider}/{name} : {n} fichier(s) chiffré(s), copies en clair effacées"));
+                    }
+                    Err(e) => log::line(format!("migration {provider}/{name} : chiffrement impossible ({e}), sauvegarde laissée telle quelle")),
                 }
             }
         }
@@ -138,8 +152,8 @@ impl Store {
         }
         fs::create_dir_all(&dest)?;
         for it in items.iter().filter(|it| it.path.exists()) {
-            copy_any(&it.path, &dest.join(it.key))?;
-            log::line(format!("  copié -> {}", log::describe(&dest.join(it.key))));
+            save_encrypted(&it.path, &dest.join(it.key))?;
+            log::line(format!("  copié et chiffré -> {}", log::describe(&stored(&dest, it.key))));
         }
         write_format(&dest)?;
         self.set_current(provider.id(), Some(name))?;
@@ -182,11 +196,8 @@ impl Store {
         }
         let dest = self.profile_dir(provider.id(), &cur);
         for it in provider.session_items()?.iter().filter(|it| it.path.exists()) {
-            let d = dest.join(it.key);
-            if d.is_dir() {
-                fs::remove_dir_all(&d)?;
-            }
-            copy_any(&it.path, &d)?;
+            remove_stored(&dest, it.key)?;
+            save_encrypted(&it.path, &dest.join(it.key))?;
         }
         log::line(format!("  profil « {cur} » mis à jour avec la session actuelle"));
         Ok(())
@@ -226,7 +237,7 @@ impl Store {
             return Err(Error::ProfileNotFound { provider: provider.id().into(), name: name.into() });
         }
         let items = provider.session_items()?;
-        if !items.iter().any(|it| src.join(it.key).exists()) {
+        if !items.iter().any(|it| stored(&src, it.key).exists()) {
             return Err(Error::OutdatedProfile(name.into()));
         }
         log::line("  fermeture du launcher…");
@@ -237,7 +248,7 @@ impl Store {
             self.refresh_current(provider)?;
         }
         for it in items {
-            let saved = src.join(it.key);
+            let saved = stored(&src, it.key);
             if !saved.exists() {
                 log::line(format!("  (pas de copie pour {}, ignoré)", it.key));
                 continue;
@@ -246,7 +257,7 @@ impl Store {
             if it.path.is_dir() {
                 fs::remove_dir_all(&it.path)?;
             }
-            copy_any(&saved, &it.path)?;
+            restore_decrypted(&saved, &it.path)?;
             log::line(format!("  après : {}", log::describe(&it.path)));
         }
         self.set_current(provider.id(), Some(name))?;
@@ -276,7 +287,112 @@ impl Store {
 }
 
 const FORMAT_FILE: &str = "format.txt";
-const FORMAT_VERSION: &str = "1";
+const FORMAT_VERSION: &str = "2";
+const ENC_EXT: &str = "dpapi";
+
+/// Emplacement d'un élément dans un profil : dossier `key`, fichier chiffré
+/// `key.dpapi`, ou ancien fichier en clair `key`.
+fn stored(profile: &Path, key: &str) -> PathBuf {
+    let plain = profile.join(key);
+    let enc = profile.join(format!("{key}.{ENC_EXT}"));
+    if plain.is_dir() || !enc.exists() { plain } else { enc }
+}
+
+fn remove_stored(profile: &Path, key: &str) -> std::io::Result<()> {
+    let plain = profile.join(key);
+    if plain.is_dir() {
+        fs::remove_dir_all(&plain)?;
+    } else if plain.exists() {
+        fs::remove_file(&plain)?;
+    }
+    let enc = profile.join(format!("{key}.{ENC_EXT}"));
+    if enc.exists() {
+        fs::remove_file(enc)?;
+    }
+    Ok(())
+}
+
+/// Copie `src` (fichier ou dossier) vers `dst` en chiffrant chaque fichier
+/// (`nom` -> `nom.dpapi`).
+fn save_encrypted(src: &Path, dst: &Path) -> Result<()> {
+    if src.is_dir() {
+        fs::create_dir_all(dst)?;
+        for e in fs::read_dir(src)? {
+            let e = e?;
+            save_encrypted(&e.path(), &dst.join(e.file_name()))?;
+        }
+    } else {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let data = fs::read(src).map_err(|e| {
+            log::line(format!("  lecture impossible {} : {e}", src.display()));
+            e
+        })?;
+        fs::write(with_enc_ext(dst), crypto::protect(&data)?)?;
+    }
+    Ok(())
+}
+
+/// Restaure `src` (dossier, fichier `.dpapi` ou ancien fichier en clair) vers `dst`.
+fn restore_decrypted(src: &Path, dst: &Path) -> Result<()> {
+    if src.is_dir() {
+        fs::create_dir_all(dst)?;
+        for e in fs::read_dir(src)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let target = name.strip_suffix(&format!(".{ENC_EXT}")).unwrap_or(&name).to_string();
+            restore_decrypted(&e.path(), &dst.join(target))?;
+        }
+    } else {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if src.extension().is_some_and(|x| x == ENC_EXT) {
+            let data = crypto::unprotect(&fs::read(src)?).map_err(|e| {
+                log::line(format!("  déchiffrement impossible {} : {e}", src.display()));
+                e
+            })?;
+            fs::write(dst, data)?;
+        } else {
+            fs::copy(src, dst)?;
+        }
+    }
+    Ok(())
+}
+
+fn with_enc_ext(p: &Path) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(format!(".{ENC_EXT}"));
+    PathBuf::from(s)
+}
+
+/// Chiffre sur place tous les fichiers en clair d'un profil, vérifie qu'ils
+/// se déchiffrent à l'identique, puis efface la version en clair.
+/// Renvoie le nombre de fichiers chiffrés.
+fn encrypt_in_place(dir: &Path) -> std::io::Result<usize> {
+    let mut n = 0;
+    for e in fs::read_dir(dir)? {
+        let p = e?.path();
+        if p.is_dir() {
+            n += encrypt_in_place(&p)?;
+            continue;
+        }
+        let name = p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        if name == FORMAT_FILE || p.extension().is_some_and(|x| x == ENC_EXT) {
+            continue;
+        }
+        let data = fs::read(&p)?;
+        let enc = crypto::protect(&data)?;
+        if crypto::unprotect(&enc)? != data {
+            return Err(std::io::Error::other("vérification du chiffrement échouée"));
+        }
+        fs::write(with_enc_ext(&p), enc)?;
+        fs::remove_file(&p)?;
+        n += 1;
+    }
+    Ok(n)
+}
 
 fn write_format(dir: &Path) -> std::io::Result<()> {
     fs::write(dir.join(FORMAT_FILE), FORMAT_VERSION)
@@ -287,26 +403,6 @@ fn log_result(r: &Result<()>) {
         Ok(()) => log::line("  OK"),
         Err(e) => log::line(format!("  ÉCHEC : {e} ({e:?})")),
     }
-}
-
-/// Copie un fichier ou un dossier (récursivement), en créant les parents.
-fn copy_any(src: &Path, dst: &Path) -> Result<()> {
-    if src.is_dir() {
-        fs::create_dir_all(dst)?;
-        for e in fs::read_dir(src)? {
-            let e = e?;
-            copy_any(&e.path(), &dst.join(e.file_name()))?;
-        }
-    } else {
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(src, dst).map_err(|e| {
-            log::line(format!("  copie impossible {} -> {} : {e}", src.display(), dst.display()));
-            e
-        })?;
-    }
-    Ok(())
 }
 
 fn validate_name(name: &str) -> Result<()> {
@@ -350,6 +446,12 @@ mod tests {
         let p = Fake(live.clone());
         store.save_current(&p, "compte1").unwrap();
         assert_eq!(store.list("fake").unwrap(), vec!["compte1"]);
+        // rien en clair dans la sauvegarde
+        let prof = store.profile_dir("fake", "compte1");
+        assert!(!prof.join("session.ini").exists());
+        assert!(prof.join("session.ini.dpapi").exists());
+        assert!(prof.join("Data/a.yaml.dpapi").exists());
+        assert!(!prof.join("Data/a.yaml").exists());
 
         fs::write(live.join("session.ini"), "compte2").unwrap();
         fs::write(live.join("Data/a.yaml"), "c2").unwrap();
@@ -358,7 +460,7 @@ mod tests {
         // restauration sans relancer quoi que ce soit
         for it in p.session_items().unwrap() {
             if it.path.is_dir() { fs::remove_dir_all(&it.path).unwrap(); }
-            copy_any(&saved.join(it.key), &it.path).unwrap();
+            restore_decrypted(&stored(&saved, it.key), &it.path).unwrap();
         }
         assert_eq!(fs::read_to_string(live.join("session.ini")).unwrap(), "compte1");
         assert_eq!(fs::read_to_string(live.join("Data/a.yaml")).unwrap(), "c1");
@@ -371,7 +473,11 @@ mod tests {
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("RiotGamesPrivateSettings.yaml"), "tok").unwrap();
         Store::open(tmp.join("store")).unwrap();
-        assert_eq!(fs::read_to_string(old.join("Data/RiotGamesPrivateSettings.yaml")).unwrap(), "tok");
+        // migré puis chiffré : plus de copie en clair
+        assert!(!old.join("Data/RiotGamesPrivateSettings.yaml").exists());
+        let enc = fs::read(old.join("Data/RiotGamesPrivateSettings.yaml.dpapi")).unwrap();
+        assert_ne!(enc, b"tok");
+        assert_eq!(crypto::unprotect(&enc).unwrap(), b"tok");
         assert!(old.join("format.txt").exists());
         assert!(store.save_current(&p, "../evil").is_err());
         fs::remove_dir_all(tmp).ok();

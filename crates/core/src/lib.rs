@@ -5,6 +5,7 @@
 //! on remplace ces fichiers par la copie sauvegardée du compte voulu, puis
 //! on relance le launcher.
 
+pub mod crypto;
 pub mod error;
 pub mod log;
 pub mod process;

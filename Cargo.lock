@@ -2277,7 +2277,7 @@ dependencies = [
 
 [[package]]
 name = "switcher-cli"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2286,16 +2286,17 @@ dependencies = [
 
 [[package]]
 name = "switcher-core"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "dirs",
  "serde_json",
  "thiserror 2.0.21",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "switcher-gui"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "eframe",
  "embed-resource",
