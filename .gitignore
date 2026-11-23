@@ -1,0 +1,8 @@
+/target
+*.exe
+log.txt
+# Profils sauvegardés / jetons de session : ne jamais versionner
+profiles/
+current/
+*.ini
+*.yaml

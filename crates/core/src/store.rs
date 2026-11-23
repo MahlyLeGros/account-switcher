@@ -1,0 +1,379 @@
+//! Stockage des profils sauvegardés :
+//! `<données de l'appli>/AccountSwitcher/profiles/<launcher>/<profil>/<fichiers>`
+//!
+//! TODO : chiffrer les fichiers avec DPAPI sous Windows, ils contiennent
+//! des jetons de session.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::providers::{self, Provider};
+use crate::{log, process, Error, Result};
+
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    /// Store dans le dossier de données par défaut de l'utilisateur.
+    pub fn open_default() -> Result<Self> {
+        let root = dirs::data_dir().ok_or(Error::NoDataDir)?.join("AccountSwitcher");
+        Self::open(root)
+    }
+
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        fs::create_dir_all(root.join("profiles"))?;
+        let store = Self { root };
+        store.migrate();
+        Ok(store)
+    }
+
+    /// Met à jour les profils des anciennes versions, une seule fois.
+    ///
+    /// Format actuel (1) : `<profil>/format.txt` contient "1", et chaque
+    /// fichier de session est copié tel quel sous une clé fixe
+    /// (`SessionItem::key`). Les clés ne changeront plus ; une future version
+    /// qui change le format devra ajouter une étape ici, jamais casser les
+    /// profils existants.
+    fn migrate(&self) {
+        let riot = self.root.join("profiles").join("riot");
+        for name in self.list("riot").unwrap_or_default() {
+            let dir = riot.join(&name);
+            let old = dir.join("RiotGamesPrivateSettings.yaml");
+            if old.is_file() && !dir.join("Data").exists() {
+                let new_dir = dir.join("Data");
+                let r = fs::create_dir_all(&new_dir)
+                    .and_then(|_| fs::rename(&old, new_dir.join("RiotGamesPrivateSettings.yaml")))
+                    .and_then(|_| write_format(&dir));
+                log::line(format!("migration riot/{name} (v0.1 -> format 1) : {r:?}"));
+            }
+        }
+        for provider in ["epic", "riot"] {
+            for name in self.list(provider).unwrap_or_default() {
+                let dir = self.root.join("profiles").join(provider).join(&name);
+                if !dir.join(FORMAT_FILE).exists() && provider == "epic"
+                    && (dir.join("Windows_GameUserSettings.ini").exists()
+                        || dir.join("WindowsEditor_GameUserSettings.ini").exists())
+                {
+                    let _ = write_format(&dir);
+                }
+            }
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn profile_dir(&self, provider: &str, name: &str) -> PathBuf {
+        self.root.join("profiles").join(provider).join(name)
+    }
+
+    /// Liste les profils sauvegardés pour un launcher.
+    pub fn list(&self, provider: &str) -> Result<Vec<String>> {
+        let dir = self.root.join("profiles").join(provider);
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut names: Vec<String> = fs::read_dir(dir)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    /// Écrit dans le journal l'état des fichiers de session d'un launcher.
+    pub fn diagnose(&self, provider: &dyn Provider) {
+        log::line(format!("--- Diagnostic {} ---", provider.display_name()));
+        log::line(format!("profils : {}", log::describe(&self.root.join("profiles").join(provider.id()))));
+        for d in provider.diagnostic_dirs() {
+            log::line(format!("dossier : {}", log::describe(&d)));
+            log::tree(&d, 0);
+        }
+        if provider.id() == "epic" {
+            for it in provider.session_items().unwrap_or_default() {
+                log::line(format!("live {} : {}", it.key, providers::session_fingerprint(&it.path)));
+            }
+            for name in self.list("epic").unwrap_or_default() {
+                for it in provider.session_items().unwrap_or_default() {
+                    let f = self.profile_dir("epic", &name).join(it.key);
+                    if f.exists() {
+                        log::line(format!("profil {name}/{} : {}", it.key, providers::session_fingerprint(&f)));
+                    }
+                }
+            }
+        }
+        if provider.id() == "riot" {
+            providers::riot_structure_log();
+        }
+        log::line(format!("processus en cours : {:?}", process::which_running(provider.processes())));
+    }
+
+    /// Sauvegarde la session actuellement connectée sous `name`.
+    pub fn save_current(&self, provider: &dyn Provider, name: &str) -> Result<()> {
+        log::line(format!("=== SAUVEGARDE {} « {name} » ===", provider.id()));
+        let r = self.save_inner(provider, name);
+        log_result(&r);
+        r
+    }
+
+    fn save_inner(&self, provider: &dyn Provider, name: &str) -> Result<()> {
+        validate_name(name)?;
+        let items = provider.session_items()?;
+        for it in &items {
+            log::line(format!("  source : {}", log::describe(&it.path)));
+            if it.required && !it.path.exists() {
+                return Err(Error::SessionFileMissing(it.path.clone()));
+            }
+        }
+        if !items.iter().any(|it| it.path.exists()) {
+            return Err(Error::SessionFileMissing(items[0].path.clone()));
+        }
+        let dest = self.profile_dir(provider.id(), name);
+        if dest.exists() {
+            fs::remove_dir_all(&dest)?;
+        }
+        fs::create_dir_all(&dest)?;
+        for it in items.iter().filter(|it| it.path.exists()) {
+            copy_any(&it.path, &dest.join(it.key))?;
+            log::line(format!("  copié -> {}", log::describe(&dest.join(it.key))));
+        }
+        write_format(&dest)?;
+        self.set_current(provider.id(), Some(name))?;
+        Ok(())
+    }
+
+    /// Profil actuellement chargé dans le launcher (d'après la dernière
+    /// sauvegarde ou bascule faite avec l'appli).
+    pub fn current(&self, provider: &str) -> Option<String> {
+        fs::read_to_string(self.root.join("current").join(format!("{provider}.txt")))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && self.profile_dir(provider, s).exists())
+    }
+
+    fn set_current(&self, provider: &str, name: Option<&str>) -> Result<()> {
+        let dir = self.root.join("current");
+        fs::create_dir_all(&dir)?;
+        let f = dir.join(format!("{provider}.txt"));
+        match name {
+            Some(n) => fs::write(f, n)?,
+            None => {
+                let _ = fs::remove_file(f);
+            }
+        }
+        Ok(())
+    }
+
+    /// Les launchers renouvellent leur jeton pendant qu'on joue : avant de
+    /// quitter un compte, on recopie ses fichiers actuels dans son profil
+    /// pour que la copie sauvegardée reste valide. Le launcher doit être fermé.
+    fn refresh_current(&self, provider: &dyn Provider) -> Result<()> {
+        let Some(cur) = self.current(provider.id()) else {
+            log::line("  aucun profil actif connu, pas de mise à jour");
+            return Ok(());
+        };
+        if !provider.has_session() {
+            log::line(format!("  « {cur} » semble déconnecté, profil non mis à jour"));
+            return Ok(());
+        }
+        let dest = self.profile_dir(provider.id(), &cur);
+        for it in provider.session_items()?.iter().filter(|it| it.path.exists()) {
+            let d = dest.join(it.key);
+            if d.is_dir() {
+                fs::remove_dir_all(&d)?;
+            }
+            copy_any(&it.path, &d)?;
+        }
+        log::line(format!("  profil « {cur} » mis à jour avec la session actuelle"));
+        Ok(())
+    }
+
+    /// Ferme le launcher, garde le compte actuel, efface la session locale et
+    /// relance : le launcher affiche l'écran de connexion pour un autre compte.
+    pub fn new_account(&self, provider: &dyn Provider) -> Result<()> {
+        log::line(format!("=== NOUVEAU COMPTE {} ===", provider.id()));
+        let r = (|| {
+            if !process::kill_all(provider.processes()) {
+                return Err(Error::LauncherStillRunning(provider.display_name().into()));
+            }
+            self.refresh_current(provider)?;
+            provider.clear_session()?;
+            self.set_current(provider.id(), None)?;
+            let (target, args) = provider.launch_target();
+            process::launch(&target, &args)?;
+            Ok(())
+        })();
+        log_result(&r);
+        r
+    }
+
+    /// Ferme le launcher, restaure le profil `name`, puis relance le launcher.
+    pub fn switch_to(&self, provider: &dyn Provider, name: &str) -> Result<()> {
+        log::line(format!("=== BASCULE {} -> « {name} » ===", provider.id()));
+        let r = self.switch_inner(provider, name);
+        log_result(&r);
+        r
+    }
+
+    fn switch_inner(&self, provider: &dyn Provider, name: &str) -> Result<()> {
+        let src = self.profile_dir(provider.id(), name);
+        log::line(format!("  profil : {}", log::describe(&src)));
+        if !src.exists() {
+            return Err(Error::ProfileNotFound { provider: provider.id().into(), name: name.into() });
+        }
+        let items = provider.session_items()?;
+        if !items.iter().any(|it| src.join(it.key).exists()) {
+            return Err(Error::OutdatedProfile(name.into()));
+        }
+        log::line("  fermeture du launcher…");
+        if !process::kill_all(provider.processes()) {
+            return Err(Error::LauncherStillRunning(provider.display_name().into()));
+        }
+        if self.current(provider.id()).as_deref() != Some(name) {
+            self.refresh_current(provider)?;
+        }
+        for it in items {
+            let saved = src.join(it.key);
+            if !saved.exists() {
+                log::line(format!("  (pas de copie pour {}, ignoré)", it.key));
+                continue;
+            }
+            log::line(format!("  avant : {}", log::describe(&it.path)));
+            if it.path.is_dir() {
+                fs::remove_dir_all(&it.path)?;
+            }
+            copy_any(&saved, &it.path)?;
+            log::line(format!("  après : {}", log::describe(&it.path)));
+        }
+        self.set_current(provider.id(), Some(name))?;
+        let (target, args) = provider.launch_target();
+        process::launch(&target, &args)?;
+        Ok(())
+    }
+
+    pub fn delete(&self, provider: &str, name: &str) -> Result<()> {
+        validate_name(name)?;
+        let dir = self.profile_dir(provider, name);
+        if !dir.exists() {
+            return Err(Error::ProfileNotFound { provider: provider.into(), name: name.into() });
+        }
+        fs::remove_dir_all(dir)?;
+        if self.current(provider).is_none() {
+            self.set_current(provider, None)?;
+        }
+        log::line(format!("profil supprimé : {provider}/{name}"));
+        Ok(())
+    }
+
+    /// Raccourci : retrouve le provider par son identifiant.
+    pub fn provider(id: &str) -> Result<Box<dyn Provider>> {
+        providers::find(id)
+    }
+}
+
+const FORMAT_FILE: &str = "format.txt";
+const FORMAT_VERSION: &str = "1";
+
+fn write_format(dir: &Path) -> std::io::Result<()> {
+    fs::write(dir.join(FORMAT_FILE), FORMAT_VERSION)
+}
+
+fn log_result(r: &Result<()>) {
+    match r {
+        Ok(()) => log::line("  OK"),
+        Err(e) => log::line(format!("  ÉCHEC : {e} ({e:?})")),
+    }
+}
+
+/// Copie un fichier ou un dossier (récursivement), en créant les parents.
+fn copy_any(src: &Path, dst: &Path) -> Result<()> {
+    if src.is_dir() {
+        fs::create_dir_all(dst)?;
+        for e in fs::read_dir(src)? {
+            let e = e?;
+            copy_any(&e.path(), &dst.join(e.file_name()))?;
+        }
+    } else {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(src, dst).map_err(|e| {
+            log::line(format!("  copie impossible {} -> {} : {e}", src.display(), dst.display()));
+            e
+        })?;
+    }
+    Ok(())
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.'))
+        && name != "."
+        && name != "..";
+    if ok { Ok(()) } else { Err(Error::InvalidName(name.into())) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SessionItem;
+
+    struct Fake(PathBuf);
+    impl Provider for Fake {
+        fn id(&self) -> &'static str { "fake" }
+        fn display_name(&self) -> &'static str { "Fake" }
+        fn session_items(&self) -> Result<Vec<SessionItem>> {
+            Ok(vec![
+                SessionItem { key: "session.ini", path: self.0.join("session.ini"), required: false },
+                SessionItem { key: "Data", path: self.0.join("Data"), required: false },
+            ])
+        }
+        fn diagnostic_dirs(&self) -> Vec<PathBuf> { vec![] }
+        fn processes(&self) -> &'static [&'static str] { &[] }
+        fn launch_target(&self) -> (String, Vec<String>) { ("true".into(), vec![]) }
+        fn clear_session(&self) -> Result<()> { Ok(()) }
+    }
+
+    #[test]
+    fn save_and_restore() {
+        let tmp = std::env::temp_dir().join(format!("as-test-{}", std::process::id()));
+        let live = tmp.join("live");
+        fs::create_dir_all(live.join("Data")).unwrap();
+        fs::write(live.join("session.ini"), "compte1").unwrap();
+        fs::write(live.join("Data/a.yaml"), "c1").unwrap();
+
+        let store = Store::open(tmp.join("store")).unwrap();
+        let p = Fake(live.clone());
+        store.save_current(&p, "compte1").unwrap();
+        assert_eq!(store.list("fake").unwrap(), vec!["compte1"]);
+
+        fs::write(live.join("session.ini"), "compte2").unwrap();
+        fs::write(live.join("Data/a.yaml"), "c2").unwrap();
+        fs::write(live.join("Data/extra"), "x").unwrap();
+        let saved = store.profile_dir("fake", "compte1");
+        // restauration sans relancer quoi que ce soit
+        for it in p.session_items().unwrap() {
+            if it.path.is_dir() { fs::remove_dir_all(&it.path).unwrap(); }
+            copy_any(&saved.join(it.key), &it.path).unwrap();
+        }
+        assert_eq!(fs::read_to_string(live.join("session.ini")).unwrap(), "compte1");
+        assert_eq!(fs::read_to_string(live.join("Data/a.yaml")).unwrap(), "c1");
+        assert!(!live.join("Data/extra").exists());
+
+        store.delete("fake", "compte1").unwrap();
+
+        // migration d'un ancien profil Riot (v0.1)
+        let old = tmp.join("store/profiles/riot/ancien");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("RiotGamesPrivateSettings.yaml"), "tok").unwrap();
+        Store::open(tmp.join("store")).unwrap();
+        assert_eq!(fs::read_to_string(old.join("Data/RiotGamesPrivateSettings.yaml")).unwrap(), "tok");
+        assert!(old.join("format.txt").exists());
+        assert!(store.save_current(&p, "../evil").is_err());
+        fs::remove_dir_all(tmp).ok();
+    }
+}
