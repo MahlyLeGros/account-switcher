@@ -459,7 +459,7 @@ fn nav_item(
     accent: Color32,
     selected: bool,
 ) -> egui::Response {
-    let h = if icon.is_some() { 56.0 } else { 40.0 };
+    let h = if icon.is_some() { 48.0 } else { 40.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::click());
     let p = ui.painter();
     let bg = if selected {
@@ -476,10 +476,18 @@ fn nav_item(
     }
     match icon {
         // Logo du launcher à la place du nom.
+        // Logo du launcher + son nom à côté (sans nom, il restait un grand vide).
         Some(tex) => {
-            let r = egui::Rect::from_center_size(rect.left_center() + Vec2::new(36.0, 0.0), Vec2::splat(40.0));
-            let tint = if selected || resp.hovered() { Color32::WHITE } else { Color32::from_gray(170) };
+            let r = egui::Rect::from_center_size(rect.left_center() + Vec2::new(30.0, 0.0), Vec2::splat(32.0));
+            let tint = if selected || resp.hovered() { Color32::WHITE } else { Color32::from_gray(185) };
             p.image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+            p.text(
+                rect.left_center() + Vec2::new(56.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                name,
+                egui::FontId::proportional(14.5),
+                if selected { TEXT } else { MUTED },
+            );
         }
         None => {
             p.circle_filled(rect.left_center() + Vec2::new(18.0, 0.0), 5.0, accent);
@@ -502,7 +510,7 @@ fn nav_item(
     let label = name.to_string();
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &label));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
-    if icon.is_some() { resp.on_hover_text(name) } else { resp }
+    resp
 }
 
 trait FocusRing {
