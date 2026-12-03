@@ -368,12 +368,14 @@ impl Store {
         }
         crypto::set_key(Some(key));
         log::line("mot de passe : déverrouillé");
+        self.save_session();
         Ok(true)
     }
 
     /// Reverrouille (oublie la clé en mémoire).
     pub fn lock(&self) {
         crypto::set_key(None);
+        self.forget_session();
     }
 
     pub fn is_locked(&self) -> bool {
@@ -426,9 +428,88 @@ impl Store {
             if p.exists() {
                 fs::remove_file(p)?;
             }
+            self.forget_session();
+        } else {
+            self.save_session();
         }
         log::line(format!("mot de passe : {} ({} fichier(s) rechiffré(s))", if password.is_some() { "défini" } else { "retiré" }, files.len()));
         Ok(())
+    }
+
+    // ---------- « Rester déverrouillé jusqu'au redémarrage du PC » ----------
+
+    pub fn keep_unlocked(&self) -> bool {
+        fs::read_to_string(self.root.join(KEEP_FILE)).map(|s| s.trim() == "1").unwrap_or(false)
+    }
+
+    pub fn set_keep_unlocked(&self, on: bool) -> Result<()> {
+        fs::write(self.root.join(KEEP_FILE), if on { "1" } else { "0" })?;
+        if on {
+            self.save_session();
+        } else {
+            self.forget_session();
+        }
+        Ok(())
+    }
+
+    /// Garde la clé (chiffrée avec DPAPI, liée au démarrage actuel du PC)
+    /// pour ne pas redemander le mot de passe avant le prochain redémarrage.
+    pub fn save_session(&self) {
+        if !self.keep_unlocked() || !self.has_password() {
+            return;
+        }
+        let Some(k) = crypto::current_key() else { return };
+        let mut blob = crypto::boot_time().to_le_bytes().to_vec();
+        blob.extend_from_slice(&k);
+        match crypto::protect_local(&blob) {
+            Ok(enc) => {
+                let _ = fs::write(self.root.join(SESSION_FILE), enc);
+            }
+            Err(e) => log::line(format!("session : enregistrement impossible ({e})")),
+        }
+    }
+
+    pub fn forget_session(&self) {
+        let p = self.root.join(SESSION_FILE);
+        if p.exists() {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    /// Au démarrage : déverrouille sans mot de passe si l'option est active
+    /// et que le PC n'a pas redémarré depuis le dernier déverrouillage.
+    pub fn resume_session(&self) -> bool {
+        if !self.keep_unlocked() || !self.has_password() {
+            self.forget_session();
+            return false;
+        }
+        let ok = (|| {
+            let blob = crypto::unprotect_local(&fs::read(self.root.join(SESSION_FILE)).ok()?).ok()?;
+            if blob.len() != 40 {
+                return None;
+            }
+            let boot = u64::from_le_bytes(blob[..8].try_into().ok()?);
+            // L'heure de démarrage calculée peut varier de quelques secondes.
+            if boot.abs_diff(crypto::boot_time()) > 120 {
+                log::line("session : le PC a redémarré, mot de passe demandé");
+                return None;
+            }
+            let key: [u8; 32] = blob[8..].try_into().ok()?;
+            let v: serde_json::Value = serde_json::from_slice(&fs::read(self.root.join(PASSWORD_FILE)).ok()?).ok()?;
+            let check = from_hex(v.get("check")?.as_str()?)?;
+            (crypto::open(&key, &check).ok()?.as_slice() == PASSWORD_CHECK).then_some(key)
+        })();
+        match ok {
+            Some(key) => {
+                crypto::set_key(Some(key));
+                log::line("session : déverrouillé sans mot de passe (même démarrage du PC)");
+                true
+            }
+            None => {
+                self.forget_session();
+                false
+            }
+        }
     }
 
     /// Mot de passe oublié : efface toutes les sauvegardes et le mot de passe.
@@ -444,6 +525,7 @@ impl Store {
             fs::remove_file(p)?;
         }
         crypto::set_key(None);
+        self.forget_session();
         log::line("mot de passe oublié : sauvegardes effacées");
         Ok(())
     }
@@ -493,6 +575,8 @@ const LAUNCHERS_FILE: &str = "launchers.txt";
 const LANG_FILE: &str = "lang.txt";
 const ENC_EXT: &str = "dpapi";
 const PASSWORD_FILE: &str = "password.json";
+const KEEP_FILE: &str = "keep_unlocked.txt";
+const SESSION_FILE: &str = "session.dpapi";
 const PASSWORD_CHECK: &[u8] = b"AccountSwitcher password check";
 
 fn collect_enc(dir: &Path, out: &mut Vec<PathBuf>) {

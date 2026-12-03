@@ -107,6 +107,41 @@ pub fn has_key() -> bool {
     key().is_some()
 }
 
+pub fn current_key() -> Option<[u8; 32]> {
+    key()
+}
+
+/// DPAPI seul (sans la couche mot de passe), pour la session « rester
+/// déverrouillé ».
+pub fn protect_local(data: &[u8]) -> io::Result<Vec<u8>> {
+    imp::protect(data)
+}
+
+pub fn unprotect_local(data: &[u8]) -> io::Result<Vec<u8>> {
+    imp::unprotect(data)
+}
+
+/// Heure de démarrage du PC (secondes depuis 1970), pour savoir s'il a
+/// redémarré.
+pub fn boot_time() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    now.saturating_sub(uptime_secs())
+}
+
+#[cfg(windows)]
+fn uptime_secs() -> u64 {
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() / 1000 }
+}
+
+#[cfg(not(windows))]
+fn uptime_secs() -> u64 {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().and_then(|x| x.parse::<f64>().ok()))
+        .map(|f| f as u64)
+        .unwrap_or(0)
+}
+
 pub fn random_bytes(n: usize) -> io::Result<Vec<u8>> {
     let mut v = vec![0u8; n];
     getrandom::getrandom(&mut v).map_err(|e| io::Error::other(e.to_string()))?;

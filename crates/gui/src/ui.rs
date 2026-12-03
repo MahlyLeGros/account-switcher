@@ -112,6 +112,8 @@ pub struct App {
     pw_old: String,
     pw_rm: String,
     rm_err: Option<String>,
+    /// « Rester connecté » : pas de mot de passe avant le redémarrage du PC.
+    keep: bool,
     last_input: Instant,
 }
 
@@ -199,11 +201,13 @@ impl App {
             pw_old: String::new(),
             pw_rm: String::new(),
             rm_err: None,
+            keep: false,
             last_input: now,
         };
         if let Ok(store) = Store::open_default() {
             app.has_pw = store.has_password();
-            app.locked = app.has_pw;
+            app.keep = store.keep_unlocked();
+            app.locked = app.has_pw && !store.resume_session();
             for id in store.enabled_launchers() {
                 if let Some(i) = app.launchers.iter().position(|v| v.id == id) {
                     app.shown.push(i);
@@ -325,7 +329,7 @@ impl eframe::App for App {
         if ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving()) {
             self.last_input = Instant::now();
         }
-        if self.has_pw && !self.locked && !busy {
+        if self.has_pw && !self.locked && !busy && !self.keep {
             if self.last_input.elapsed().as_secs() >= IDLE_LOCK_SECS {
                 self.lock_now();
             } else {
@@ -640,6 +644,13 @@ impl App {
             });
     }
 
+    fn set_keep(&mut self, on: bool) {
+        self.keep = on;
+        if let Err(e) = Store::open_default().and_then(|s| s.set_keep_unlocked(on)) {
+            self.set_status(false, tf!("Error: {e}", "Erreur : {e}"));
+        }
+    }
+
     fn lock_now(&mut self) {
         if let Ok(s) = Store::open_default() {
             s.lock();
@@ -733,7 +744,15 @@ impl App {
             } else if submit {
                 self.focus_pw = true;
             }
-            ui.add_space(8.0);
+            ui.add_space(10.0);
+            let mut keep = self.keep;
+            let cb = ui
+                .checkbox(&mut keep, RichText::new(tr("Stay signed in", "Rester connecté")).size(13.5).color(MUTED))
+                .on_hover_text(tr("Don't ask for the password again until the PC restarts.", "Ne plus demander le mot de passe jusqu'au redémarrage du PC."));
+            if cb.changed() {
+                self.set_keep(keep);
+            }
+            ui.add_space(4.0);
             match &self.pw_err {
                 Some(e) => ui.label(RichText::new(e).size(13.5).color(DANGER)),
                 None => ui.label(RichText::new(" ").size(13.5)),
@@ -818,8 +837,8 @@ impl App {
             ui.label(RichText::new(title).font(semi(16.5)).color(TEXT));
             divider(ui);
             ui.label(RichText::new(tr(
-                "The password encrypts your saved accounts (in addition to Windows), and the app asks for it when it starts and after 10 minutes without use. Nobody can switch accounts without it.",
-                "Le mot de passe chiffre tes comptes sauvegardés (en plus de Windows), et l'appli le demande au démarrage et après 10 minutes sans utilisation. Personne ne peut changer de compte sans lui.",
+                "The password encrypts your saved accounts (in addition to Windows), and the app asks for it when it starts and after 10 minutes without use (unless \"Stay signed in\" is on). Nobody can switch accounts without it.",
+                "Le mot de passe chiffre tes comptes sauvegardés (en plus de Windows), et l'appli le demande au démarrage et après 10 minutes sans utilisation (sauf si « Rester connecté » est activé). Personne ne peut changer de compte sans lui.",
             )).color(MUTED));
             ui.add_space(6.0);
             ui.label(RichText::new(tr(
@@ -883,6 +902,30 @@ impl App {
             }
         });
         if self.has_pw {
+            ui.add_space(12.0);
+            card(ui, Id::new("pw-keep"), false, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new(tr("Stay signed in", "Rester connecté")).font(semi(16.5)).color(TEXT));
+                        ui.label(
+                            RichText::new(tr(
+                                "Don't ask for the password again until the PC restarts.",
+                                "Ne plus demander le mot de passe jusqu'au redémarrage du PC.",
+                            ))
+                            .size(13.5)
+                            .color(DIM),
+                        );
+                    });
+                    let w = ui.available_width();
+                    ui.allocate_ui_with_layout(Vec2::new(w, 40.0), Layout::right_to_left(Align::Center), |ui| {
+                        let off_on = [tr("Off", "Non"), tr("On", "Oui")];
+                        if let Some(k) = segmented(ui, &off_on, self.keep as usize) {
+                            self.set_keep(k == 1);
+                        }
+                    });
+                });
+            });
             ui.add_space(12.0);
             card(ui, Id::new("pw-remove"), false, |ui| {
                 ui.label(RichText::new(tr("Remove the password", "Retirer le mot de passe")).font(semi(16.5)).color(TEXT));
