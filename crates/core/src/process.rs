@@ -189,6 +189,19 @@ pub fn launch(target: &str, args: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Ouvre une URI sans l'écrire dans le log (elle contient un ticket).
+pub fn launch_quiet(uri: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        hidden("cmd").args(["/C", "start", ""]).arg(uri).spawn()?;
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open").arg(uri).spawn()?;
+    }
+    Ok(())
+}
+
 /// Lit une valeur texte ou nombre du registre (via `reg query`), None si absente.
 pub fn reg_query(key: &str, value: &str) -> Option<String> {
     #[cfg(windows)]

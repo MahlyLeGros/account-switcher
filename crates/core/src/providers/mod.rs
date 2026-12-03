@@ -4,6 +4,7 @@
 mod battlenet;
 mod epic;
 mod riot;
+pub mod roblox;
 mod steam;
 mod ubisoft;
 
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 pub use epic::{session_fingerprint, Epic};
 pub use battlenet::BattleNet;
 pub use riot::{riot_structure_log, Riot};
+pub use roblox::Roblox;
 pub use steam::Steam;
 pub use ubisoft::Ubisoft;
 
@@ -75,7 +77,7 @@ pub trait Provider {
 }
 
 pub fn all_providers() -> Vec<Box<dyn Provider>> {
-    vec![Box::new(Epic), Box::new(Riot), Box::new(Steam), Box::new(BattleNet), Box::new(Ubisoft)]
+    vec![Box::new(Epic), Box::new(Riot), Box::new(Steam), Box::new(BattleNet), Box::new(Ubisoft), Box::new(Roblox)]
 }
 
 pub fn find(id: &str) -> crate::Result<Box<dyn Provider>> {

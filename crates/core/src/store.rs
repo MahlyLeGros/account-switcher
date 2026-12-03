@@ -117,6 +117,19 @@ impl Store {
         Ok(())
     }
 
+    /// Charge la langue enregistrée (anglais si rien n'est choisi).
+    pub fn load_language(&self) {
+        let fr = fs::read_to_string(self.root.join(LANG_FILE)).map(|t| t.trim() == "fr").unwrap_or(false);
+        crate::lang::set_french(fr);
+    }
+
+    /// Change et enregistre la langue de l'interface.
+    pub fn set_language(&self, french: bool) -> Result<()> {
+        crate::lang::set_french(french);
+        fs::write(self.root.join(LANG_FILE), if french { "fr\n" } else { "en\n" })?;
+        Ok(())
+    }
+
     fn profile_dir(&self, provider: &str, name: &str) -> PathBuf {
         self.root.join("profiles").join(provider).join(name)
     }
@@ -336,6 +349,221 @@ impl Store {
         Ok(())
     }
 
+    // ---------- Mot de passe (optionnel) ----------
+
+    pub fn has_password(&self) -> bool {
+        self.root.join(PASSWORD_FILE).is_file()
+    }
+
+    /// Vérifie le mot de passe et, s'il est bon, déverrouille les sauvegardes.
+    pub fn unlock(&self, password: &str) -> Result<bool> {
+        let v: serde_json::Value = serde_json::from_slice(&fs::read(self.root.join(PASSWORD_FILE))?)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let field = |k: &str| v.get(k).and_then(|x| x.as_str()).and_then(from_hex).ok_or_else(|| std::io::Error::other("password.json invalide"));
+        let (salt, check) = (field("salt")?, field("check")?);
+        let key = crypto::derive_key(password, &salt)?;
+        if crypto::open(&key, &check).ok().as_deref() != Some(PASSWORD_CHECK) {
+            log::line("mot de passe : refusé");
+            return Ok(false);
+        }
+        crypto::set_key(Some(key));
+        log::line("mot de passe : déverrouillé");
+        self.save_session();
+        Ok(true)
+    }
+
+    /// Reverrouille (oublie la clé en mémoire).
+    pub fn lock(&self) {
+        crypto::set_key(None);
+        self.forget_session();
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.has_password() && !crypto::has_key()
+    }
+
+    /// Définit, change (`Some`) ou retire (`None`) le mot de passe, et
+    /// rechiffre toutes les sauvegardes en conséquence. Il faut être
+    /// déverrouillé.
+    pub fn set_password(&self, password: Option<&str>) -> Result<()> {
+        if self.is_locked() {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked").into());
+        }
+        // 1. Tout déchiffrer en mémoire (avec la clé actuelle).
+        let mut files = Vec::new();
+        collect_enc(&self.root.join("profiles"), &mut files);
+        let mut plain = Vec::with_capacity(files.len());
+        for f in &files {
+            plain.push(crypto::unprotect(&fs::read(f)?)?);
+        }
+        // 2. Nouvelle clé.
+        let new_key = match password {
+            Some(pw) => {
+                let salt = crypto::random_bytes(16)?;
+                let key = crypto::derive_key(pw, &salt)?;
+                let check = crypto::seal(&key, PASSWORD_CHECK)?;
+                let json = serde_json::json!({ "v": 1, "salt": to_hex(&salt), "check": to_hex(&check) });
+                // Écrit d'abord le fichier du mot de passe : les sauvegardes
+                // pas encore rechiffrées restent lisibles en cas de coupure.
+                let tmp = self.root.join(format!("{PASSWORD_FILE}.tmp"));
+                fs::write(&tmp, json.to_string())?;
+                Some((key, tmp))
+            }
+            None => None,
+        };
+        // Changement de mot de passe : on écrit le nouveau fichier avant de
+        // rechiffrer, sinon les sauvegardes déjà rechiffrées seraient perdues.
+        if let Some((_, tmp)) = &new_key {
+            fs::rename(tmp, self.root.join(PASSWORD_FILE))?;
+        }
+        crypto::set_key(new_key.as_ref().map(|(k, _)| *k));
+        // 3. Rechiffrer chaque fichier.
+        for (f, data) in files.iter().zip(plain) {
+            let tmp = f.with_extension("tmp");
+            fs::write(&tmp, crypto::protect(&data)?)?;
+            fs::rename(&tmp, f)?;
+        }
+        if password.is_none() {
+            let p = self.root.join(PASSWORD_FILE);
+            if p.exists() {
+                fs::remove_file(p)?;
+            }
+            self.forget_session();
+        } else {
+            self.save_session();
+        }
+        log::line(format!("mot de passe : {} ({} fichier(s) rechiffré(s))", if password.is_some() { "défini" } else { "retiré" }, files.len()));
+        Ok(())
+    }
+
+    // ---------- « Rester déverrouillé jusqu'au redémarrage du PC » ----------
+
+    /// Journal de diagnostic activé (désactivé par défaut).
+    pub fn diagnostic_log(&self) -> bool {
+        fs::read_to_string(self.root.join(LOG_FILE)).map(|s| s.trim() == "1").unwrap_or(false)
+    }
+
+    pub fn set_diagnostic_log(&self, on: bool) -> Result<()> {
+        fs::write(self.root.join(LOG_FILE), if on { "1" } else { "0" })?;
+        log::set_enabled(on);
+        if on {
+            log::line(format!("##### Journal de diagnostic activé (AccountSwitcher {})", env!("CARGO_PKG_VERSION")));
+        } else {
+            let _ = fs::remove_file(self.root.join("log.txt"));
+            let _ = fs::remove_file(self.root.join("log.old.txt"));
+        }
+        Ok(())
+    }
+
+    pub fn keep_unlocked(&self) -> bool {
+        fs::read_to_string(self.root.join(KEEP_FILE)).map(|s| s.trim() == "1").unwrap_or(false)
+    }
+
+    pub fn set_keep_unlocked(&self, on: bool) -> Result<()> {
+        fs::write(self.root.join(KEEP_FILE), if on { "1" } else { "0" })?;
+        if on {
+            self.save_session();
+        } else {
+            self.forget_session();
+        }
+        Ok(())
+    }
+
+    /// Garde la clé (chiffrée avec DPAPI, liée au démarrage actuel du PC)
+    /// pour ne pas redemander le mot de passe avant le prochain redémarrage.
+    pub fn save_session(&self) {
+        if !self.keep_unlocked() || !self.has_password() {
+            return;
+        }
+        let Some(k) = crypto::current_key() else { return };
+        let mut blob = crypto::boot_time().to_le_bytes().to_vec();
+        blob.extend_from_slice(&k);
+        match crypto::protect_local(&blob) {
+            Ok(enc) => {
+                let _ = fs::write(self.root.join(SESSION_FILE), enc);
+            }
+            Err(e) => log::line(format!("session : enregistrement impossible ({e})")),
+        }
+    }
+
+    pub fn forget_session(&self) {
+        let p = self.root.join(SESSION_FILE);
+        if p.exists() {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    /// Au démarrage : déverrouille sans mot de passe si l'option est active
+    /// et que le PC n'a pas redémarré depuis le dernier déverrouillage.
+    pub fn resume_session(&self) -> bool {
+        if !self.keep_unlocked() || !self.has_password() {
+            self.forget_session();
+            return false;
+        }
+        let ok = (|| {
+            let blob = crypto::unprotect_local(&fs::read(self.root.join(SESSION_FILE)).ok()?).ok()?;
+            if blob.len() != 40 {
+                return None;
+            }
+            let boot = u64::from_le_bytes(blob[..8].try_into().ok()?);
+            // L'heure de démarrage calculée peut varier de quelques secondes.
+            if boot.abs_diff(crypto::boot_time()) > 120 {
+                log::line("session : le PC a redémarré, mot de passe demandé");
+                return None;
+            }
+            let key: [u8; 32] = blob[8..].try_into().ok()?;
+            let v: serde_json::Value = serde_json::from_slice(&fs::read(self.root.join(PASSWORD_FILE)).ok()?).ok()?;
+            let check = from_hex(v.get("check")?.as_str()?)?;
+            (crypto::open(&key, &check).ok()?.as_slice() == PASSWORD_CHECK).then_some(key)
+        })();
+        match ok {
+            Some(key) => {
+                crypto::set_key(Some(key));
+                log::line("session : déverrouillé sans mot de passe (même démarrage du PC)");
+                true
+            }
+            None => {
+                self.forget_session();
+                false
+            }
+        }
+    }
+
+    /// Mot de passe oublié : efface toutes les sauvegardes et le mot de passe.
+    /// Les comptes eux-mêmes ne sont pas touchés.
+    pub fn reset_password(&self) -> Result<()> {
+        let profiles = self.root.join("profiles");
+        if profiles.exists() {
+            fs::remove_dir_all(&profiles)?;
+        }
+        fs::create_dir_all(&profiles)?;
+        let p = self.root.join(PASSWORD_FILE);
+        if p.exists() {
+            fs::remove_file(p)?;
+        }
+        crypto::set_key(None);
+        self.forget_session();
+        log::line("mot de passe oublié : sauvegardes effacées");
+        Ok(())
+    }
+
+    /// Contenu déchiffré d'un fichier de session sauvegardé (`key`) du profil.
+    pub fn saved_file(&self, provider: &str, name: &str, key: &str) -> Result<Vec<u8>> {
+        let dir = self.profile_dir(provider, name);
+        if !dir.exists() {
+            return Err(Error::ProfileNotFound { provider: provider.into(), name: name.into() });
+        }
+        let src = stored(&dir, key);
+        if !src.is_file() {
+            return Err(Error::OutdatedProfile(name.into()));
+        }
+        if src.extension().is_some_and(|x| x == ENC_EXT) {
+            Ok(crypto::unprotect(&fs::read(&src)?)?)
+        } else {
+            Ok(fs::read(&src)?)
+        }
+    }
+
     pub fn delete(&self, provider: &str, name: &str) -> Result<()> {
         validate_name(name)?;
         let dir = self.profile_dir(provider, name);
@@ -361,7 +589,36 @@ const FORMAT_VERSION: &str = "2";
 /// Profils des launchers `account_based` : nom du compte (chiffré).
 const ACCOUNT_KEY: &str = "account.txt";
 const LAUNCHERS_FILE: &str = "launchers.txt";
+const LANG_FILE: &str = "lang.txt";
 const ENC_EXT: &str = "dpapi";
+const PASSWORD_FILE: &str = "password.json";
+const KEEP_FILE: &str = "keep_unlocked.txt";
+const LOG_FILE: &str = "diagnostic_log.txt";
+const SESSION_FILE: &str = "session.dpapi";
+const PASSWORD_CHECK: &[u8] = b"AccountSwitcher password check";
+
+fn collect_enc(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect_enc(&p, out);
+        } else if p.extension().is_some_and(|x| x == ENC_EXT) {
+            out.push(p);
+        }
+    }
+}
+
+fn to_hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
 
 /// Emplacement d'un élément dans un profil : dossier `key`, fichier chiffré
 /// `key.dpapi`, ou ancien fichier en clair `key`.

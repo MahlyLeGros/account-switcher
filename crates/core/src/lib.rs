@@ -7,6 +7,7 @@
 
 pub mod crypto;
 pub mod error;
+pub mod lang;
 pub mod log;
 pub mod process;
 pub mod providers;
