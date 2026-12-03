@@ -842,13 +842,15 @@ impl App {
             let focus = std::mem::take(&mut self.focus_pw);
             Self::password_field(ui, &mut self.pw, tr("New password", "Nouveau mot de passe"), focus);
             ui.add_space(6.0);
-            let edit2 = Self::password_field(ui, &mut self.pw2, tr("Confirm the password", "Confirme le mot de passe"), false);
-            let enter = edit2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(10.0);
+            // Confirmation + boutons sur la même ligne (pas de ligne vide en bas).
             let mut go = false;
-            row_right(ui, |ui| {
+            ui.horizontal(|ui| {
+                let edit2 = Self::password_field(ui, &mut self.pw2, tr("Confirm the password", "Confirme le mot de passe"), false);
+                if edit2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !busy {
+                    go = true;
+                }
                 let label = if self.has_pw { tr("Change", "Changer") } else { tr("Set password", "Définir le mot de passe") };
-                if ui.add_enabled_ui(!busy, |ui| button(ui, label, Kind::Primary)).inner.clicked() || (enter && !busy) {
+                if ui.add_enabled_ui(!busy, |ui| button(ui, label, Kind::Primary)).inner.clicked() {
                     go = true;
                 }
                 if !self.has_pw && button(ui, tr("Cancel", "Annuler"), Kind::Ghost).clicked() {
@@ -857,10 +859,11 @@ impl App {
                     self.pw2.clear();
                     self.pw_err = None;
                 }
-                if let Some(e) = &self.pw_err {
-                    ui.label(RichText::new(e).size(13.5).color(DANGER));
-                }
             });
+            if let Some(e) = &self.pw_err {
+                ui.add_space(6.0);
+                ui.label(RichText::new(e).size(13.5).color(DANGER));
+            }
             if go {
                 if self.pw.chars().count() < 4 {
                     self.pw_err = Some(tr("At least 4 characters.", "Au moins 4 caractères.").into());
