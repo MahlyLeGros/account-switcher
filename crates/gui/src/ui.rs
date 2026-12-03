@@ -703,19 +703,30 @@ impl App {
                 return;
             }
             let focus = std::mem::take(&mut self.focus_pw);
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.pw)
-                    .password(true)
-                    .hint_text(tr("Password", "Mot de passe"))
-                    .font(FontId::proportional(16.0))
-                    .horizontal_align(Align::Center)
-                    .desired_width(300.0)
-                    .margin(Margin::symmetric(14, 11)),
-            );
-            if focus {
-                edit.request_focus();
-            }
-            let submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let label = tr("Unlock", "Déverrouiller");
+            let bw = ui.painter().layout_no_wrap(label.to_string(), semi(14.0), TEXT).size().x + 30.0;
+            let gap = 8.0;
+            let mut submit = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.add_space(((ui.available_width() - 300.0 - gap - bw) / 2.0).max(0.0));
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.pw)
+                        .password(true)
+                        .hint_text(tr("Password", "Mot de passe"))
+                        .font(FontId::proportional(16.0))
+                        .horizontal_align(Align::Center)
+                        .desired_width(300.0)
+                        .margin(Margin::symmetric(14, 9)),
+                );
+                if focus {
+                    edit.request_focus();
+                }
+                submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if button(ui, label, Kind::Primary).clicked() {
+                    submit = true;
+                }
+            });
             if submit && !self.pw.is_empty() {
                 match Store::open_default().and_then(|s| s.unlock(&self.pw)) {
                     Ok(true) => {
