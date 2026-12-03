@@ -1592,12 +1592,15 @@ fn segmented(ui: &mut egui::Ui, items: &[&str], active: usize) -> Option<usize> 
         seg.push(Rect::from_min_size(Pos2::new(x, rect.top() + 2.0), Vec2::new(*w, rect.height() - 4.0)));
         x += w;
     }
-    let hx = tween(ui.ctx(), ui.id().with("seg"), seg[active].left(), 0.28);
-    let hw = tween(ui.ctx(), ui.id().with("segw"), seg[active].width(), 0.28);
+    // Identifiant propre à chaque sélecteur : deux sélecteurs dans le même
+    // conteneur partageaient sinon leur animation et leurs zones de clic.
+    let sid = ui.id().with(("segmented", items));
+    let hx = tween(ui.ctx(), sid.with("seg"), seg[active].left(), 0.28);
+    let hw = tween(ui.ctx(), sid.with("segw"), seg[active].width(), 0.28);
     p.rect_filled(Rect::from_min_size(Pos2::new(hx, seg[active].top()), Vec2::new(hw, seg[active].height())), CornerRadius::same(5), ACCENT_SOFT);
     let mut clicked = None;
     for (k, (g, r)) in galleys.into_iter().zip(seg).enumerate() {
-        let resp = ui.interact(r, ui.id().with(("seg-click", k)), Sense::click());
+        let resp = ui.interact(r, sid.with(("seg-click", k)), Sense::click());
         let h = hover_t(ui.ctx(), resp.id, resp.hovered() && k != active);
         let c = if k == active { Color32::WHITE } else { mix(DIM, TEXT, h) };
         text_mid(ui.painter(), r.center(), g.text(), font.clone(), c);
