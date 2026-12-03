@@ -1,26 +1,41 @@
-//! Interface graphique : barre latérale par launcher, cartes de comptes,
-//! assistant d'ajout en deux étapes, barre d'état avec indicateur d'activité.
+//! Interface graphique : fenêtre sans bordure système, barre de titre maison
+//! avec un onglet-icône par launcher, cartes sombres à accent vert, barre
+//! d'état en bas. Tout est animé en douceur (survols, onglet actif qui glisse,
+//! apparition des cartes, changement de page).
 
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
+use std::time::Instant;
 
-use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{
+    self, emath::easing, emath::TSTransform, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Id,
+    Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
+};
 use switcher_core::{all_providers, Store};
 
 use crate::Action;
 
-// Palette accordée au logo (violet -> bleu).
-const BG: Color32 = Color32::from_rgb(15, 16, 32);
-const SIDEBAR: Color32 = Color32::from_rgb(21, 23, 43);
-const CARD: Color32 = Color32::from_rgb(28, 31, 56);
-const CARD_HOVER: Color32 = Color32::from_rgb(36, 40, 70);
-const BORDER: Color32 = Color32::from_rgb(78, 84, 130);
-const FOCUS: Color32 = Color32::from_rgb(167, 139, 250);
-const TEXT: Color32 = Color32::from_rgb(232, 234, 246);
-const MUTED: Color32 = Color32::from_rgb(140, 145, 180);
-const VIOLET: Color32 = Color32::from_rgb(124, 58, 237);
-const BLUE: Color32 = Color32::from_rgb(37, 99, 235);
-const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
-const RED: Color32 = Color32::from_rgb(220, 38, 38);
+// ---------- Palette (sombre, accent vert) ----------
+const BASE: Color32 = Color32::from_rgb(12, 12, 14);
+const SURFACE: Color32 = Color32::from_rgb(26, 26, 27);
+const SURFACE_HOVER: Color32 = Color32::from_rgb(31, 31, 33);
+const ELEVATED: Color32 = Color32::from_rgb(40, 40, 42);
+const INPUT: Color32 = Color32::from_rgb(52, 52, 54);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(46, 47, 48);
+const BORDER: Color32 = Color32::from_rgb(64, 65, 66);
+const BORDER_FOCUS: Color32 = Color32::from_rgb(96, 97, 98);
+const TEXT: Color32 = Color32::from_rgb(230, 232, 232);
+const MUTED: Color32 = Color32::from_rgb(188, 190, 190);
+const DIM: Color32 = Color32::from_rgb(130, 132, 132);
+const ACCENT: Color32 = Color32::from_rgb(25, 168, 48);
+const ACCENT_STRONG: Color32 = Color32::from_rgb(40, 200, 64);
+const ACCENT_SOFT: Color32 = Color32::from_rgb(26, 104, 42);
+const ACCENT_DEEP: Color32 = Color32::from_rgb(20, 58, 28);
+const DANGER: Color32 = Color32::from_rgb(232, 92, 82);
+const DANGER_SOFT: Color32 = Color32::from_rgb(120, 38, 34);
+
+/// Durées des transitions (secondes).
+const FAST: f32 = 0.15;
+const PAGE: f32 = 0.30;
 
 struct LauncherView {
     id: &'static str,
@@ -35,7 +50,7 @@ struct LauncherView {
 }
 
 /// Assistant « Ajouter un compte ».
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone, Copy)]
 enum AddStep {
     Closed,
     /// Étape 1 : expliquer, puis ouvrir l'écran de connexion.
@@ -44,10 +59,17 @@ enum AddStep {
     Name,
 }
 
+/// Clic dans la barre de titre.
+enum Nav {
+    Select(usize),
+    Picker,
+    Remove(usize),
+}
+
 pub struct App {
     /// Tous les launchers connus de l'appli.
     launchers: Vec<LauncherView>,
-    /// Ceux affichés dans la barre latérale (indices dans `launchers`), dans l'ordre.
+    /// Ceux affichés dans la barre de titre (indices dans `launchers`), dans l'ordre.
     shown: Vec<usize>,
     /// Launcher ouvert (indice dans `launchers`).
     selected: Option<usize>,
@@ -55,14 +77,23 @@ pub struct App {
     picker: bool,
     add: AddStep,
     new_name: String,
+    /// Donner le focus au champ « nom » à son apparition.
+    focus_name: bool,
     confirm_delete: Option<String>,
     status: Option<(bool, String)>,
-    busy: Option<(String, mpsc::Receiver<String>, std::time::Instant)>,
+    status_at: Instant,
+    busy: Option<(String, mpsc::Receiver<String>, Instant)>,
     logo: egui::TextureHandle,
+    /// Fenêtre « toujours au premier plan ».
+    pinned: bool,
+    /// Page affichée et moment où elle l'a été (animation d'entrée).
+    page: (bool, Option<usize>),
+    page_at: Instant,
 }
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
+        install_fonts(ctx);
         apply_theme(ctx);
         if let Ok(s) = Store::open_default() {
             switcher_core::log::line(format!(
@@ -86,28 +117,30 @@ impl App {
             .map(|p| {
                 let src = p.icon_source();
                 LauncherView {
-                id: p.id(),
-                name: p.display_name(),
-                accent: match p.id() {
-                    "riot" => Color32::from_rgb(235, 0, 41),
-                    "steam" => Color32::from_rgb(102, 192, 244),
-                    "battlenet" => Color32::from_rgb(20, 140, 255),
-                    "ubisoft" => Color32::from_rgb(120, 100, 255),
-                    _ => Color32::from_rgb(200, 200, 210),
-                },
-                profiles: Vec::new(),
-                current: None,
-                installed: src.is_some(),
-                icon: src.and_then(|exe| {
-                    let rgba = crate::icon::exe_icon_rgba(&exe, 64)?;
-                    Some(ctx.load_texture(
-                        format!("icon-{}", p.id()),
-                        egui::ColorImage::from_rgba_unmultiplied([64, 64], &rgba),
-                        egui::TextureOptions::LINEAR,
-                    ))
-                }),
-            }})
+                    id: p.id(),
+                    name: p.display_name(),
+                    accent: match p.id() {
+                        "riot" => Color32::from_rgb(235, 0, 41),
+                        "steam" => Color32::from_rgb(102, 192, 244),
+                        "battlenet" => Color32::from_rgb(20, 140, 255),
+                        "ubisoft" => Color32::from_rgb(120, 100, 255),
+                        _ => Color32::from_rgb(200, 200, 210),
+                    },
+                    profiles: Vec::new(),
+                    current: None,
+                    installed: src.is_some(),
+                    icon: src.and_then(|exe| {
+                        let rgba = crate::icon::exe_icon_rgba(&exe, 64)?;
+                        Some(ctx.load_texture(
+                            format!("icon-{}", p.id()),
+                            egui::ColorImage::from_rgba_unmultiplied([64, 64], &rgba),
+                            egui::TextureOptions::LINEAR,
+                        ))
+                    }),
+                }
+            })
             .collect();
+        let now = Instant::now();
         let mut app = Self {
             launchers,
             shown: Vec::new(),
@@ -115,10 +148,15 @@ impl App {
             picker: false,
             add: AddStep::Closed,
             new_name: String::new(),
+            focus_name: false,
             confirm_delete: None,
             status: None,
+            status_at: now,
             busy: None,
             logo,
+            pinned: false,
+            page: (false, None),
+            page_at: now,
         };
         if let Ok(store) = Store::open_default() {
             for id in store.enabled_launchers() {
@@ -133,11 +171,16 @@ impl App {
         app
     }
 
+    fn set_status(&mut self, ok: bool, msg: String) {
+        self.status = Some((ok, msg));
+        self.status_at = Instant::now();
+    }
+
     fn save_shown(&mut self) {
         let ids: Vec<String> = self.shown.iter().map(|&i| self.launchers[i].id.to_string()).collect();
         let r = Store::open_default().and_then(|s| s.set_enabled_launchers(&ids));
         if let Err(e) = r {
-            self.status = Some((false, format!("Erreur : liste des launchers non enregistrée ({e})")));
+            self.set_status(false, format!("Erreur : liste des launchers non enregistrée ({e})"));
         }
     }
 
@@ -161,7 +204,8 @@ impl App {
         if self.shown.is_empty() {
             self.picker = true;
         }
-        self.status = Some((true, format!("{} retiré de la barre. Ses comptes restent sauvegardés.", self.launchers[i].name)));
+        let msg = format!("{} retiré de la barre. Ses comptes restent sauvegardés.", self.launchers[i].name);
+        self.set_status(true, msg);
     }
 
     fn refresh(&mut self) {
@@ -182,7 +226,7 @@ impl App {
             let _ = tx.send(action.run(id));
             ctx.request_repaint();
         });
-        self.busy = Some((label, rx, std::time::Instant::now()));
+        self.busy = Some((label, rx, Instant::now()));
         self.confirm_delete = None;
     }
 
@@ -194,13 +238,30 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => "Erreur : l'action s'est arrêtée sans résultat.".into(),
         };
         let ok = !msg.starts_with("Erreur");
-        self.status = Some((ok, msg));
+        self.set_status(ok, msg);
         self.busy = None;
         self.refresh();
+    }
+
+    fn navigate(&mut self, nav: Nav) {
+        match nav {
+            Nav::Select(i) => {
+                self.selected = Some(i);
+                self.picker = false;
+            }
+            Nav::Picker => self.picker = true,
+            Nav::Remove(i) => self.remove_launcher(i),
+        }
+        self.add = AddStep::Closed;
+        self.confirm_delete = None;
     }
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        BASE.to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
         let busy = self.busy.is_some();
@@ -209,55 +270,217 @@ impl eframe::App for App {
             self.add = AddStep::Closed;
             self.confirm_delete = None;
         }
+        let page = (self.picker, self.selected);
+        if page != self.page {
+            self.page = page;
+            self.page_at = Instant::now();
+        }
 
-        // ---------- Barre latérale (compacte : logos seuls) ----------
-        egui::SidePanel::left("nav")
-            .exact_width(88.0)
-            .resizable(false)
-            .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(12, 16)))
+        if let Some(nav) = self.title_bar(ctx, busy) {
+            self.navigate(nav);
+        }
+        self.status_bar(ctx);
+
+        // ---------- Contenu ----------
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(BASE).inner_margin(Margin::symmetric(18, 16)))
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(40.0)))
-                        .on_hover_text("Account Switcher : 100 % local, sans connexion réseau");
-                    ui.add_space(20.0);
-                    let mut remove = None;
-                    for i in self.shown.clone() {
-                        let v = &self.launchers[i];
-                        let selected = !self.picker && Some(i) == self.selected;
-                        let resp = nav_item(ui, v.name, v.icon.as_ref(), v.profiles.len(), v.accent, selected);
-                        if resp.clicked() && !selected {
-                            self.selected = Some(i);
-                            self.picker = false;
-                            self.add = AddStep::Closed;
-                            self.confirm_delete = None;
-                        }
-                        resp.context_menu(|ui| {
-                            if ui.add_enabled(!busy, egui::Button::new("Retirer de la barre")).clicked() {
-                                remove = Some(i);
-                                ui.close();
+                // Entrée de page : fondu + léger glissement vers le haut.
+                let t = progress(ctx, self.page_at, 0.0, PAGE);
+                ui.multiply_opacity(t);
+                ui.with_visual_transform(TSTransform::from_translation(Vec2::new(0.0, (1.0 - t) * 14.0)), |ui| {
+                    let sel = match self.selected {
+                        Some(s) if !self.picker => s,
+                        _ => {
+                            if let Some(i) = self.picker_view(ui) {
+                                self.add_launcher(i);
                             }
-                            ui.label(RichText::new("Les comptes restent sauvegardés.").size(12.0).color(MUTED));
-                        });
-                        ui.add_space(4.0);
-                    }
-                    if let Some(i) = remove {
-                        self.remove_launcher(i);
-                    }
-                    if add_tile(ui, self.picker).clicked() && !self.picker {
-                        self.picker = true;
-                        self.add = AddStep::Closed;
-                        self.confirm_delete = None;
-                    }
-                });
-                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED));
+                            return;
+                        }
+                    };
+                    self.launcher_view(ui, sel, busy, &mut action);
                 });
             });
 
-        // ---------- Barre d'état ----------
-        egui::TopBottomPanel::bottom("status")
-            .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(16, 8)))
+        if let Some(a) = action {
+            self.start(ctx, a);
+        }
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if !maximized {
+            // Fin liseré autour de la fenêtre, comme une bordure système.
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("window-border"))).rect_stroke(
+                ctx.screen_rect(),
+                CornerRadius::ZERO,
+                Stroke::new(1.0_f32, BORDER),
+                StrokeKind::Inside,
+            );
+            resize_edges(ctx);
+        }
+    }
+}
+
+impl App {
+    // ---------- Barre de titre ----------
+    fn title_bar(&mut self, ctx: &egui::Context, busy: bool) -> Option<Nav> {
+        let mut nav = None;
+        egui::TopBottomPanel::top("title")
+            .exact_height(46.0)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(SURFACE))
             .show(ctx, |ui| {
+                let bar = ui.max_rect();
+                // Zone de déplacement de la fenêtre (en dessous des boutons).
+                let drag = ui.interact(bar, Id::new("title-drag"), Sense::click_and_drag());
+                if drag.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                if drag.double_clicked() {
+                    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+                }
+                let p = ui.painter().clone();
+                // Liseré d'accent sous la barre (vire au vert vif pendant une action).
+                let pulse = ctx.animate_bool_with_time_and_easing(Id::new("busy-line"), busy, 0.3, easing::cubic_out);
+                p.rect_filled(
+                    Rect::from_min_max(Pos2::new(bar.left(), bar.bottom() - 2.0), bar.right_bottom()),
+                    CornerRadius::ZERO,
+                    mix(ACCENT, ACCENT_STRONG, pulse),
+                );
+
+                // Onglets : un par launcher, puis « + ».
+                let tab = Vec2::new(42.0, 34.0);
+                let cy = bar.center().y - 1.0;
+                let mut x = bar.left() + 10.0;
+                let mut rects = Vec::new();
+                for _ in 0..=self.shown.len() {
+                    rects.push(Rect::from_min_size(Pos2::new(x, cy - tab.y / 2.0), tab));
+                    x += tab.x + 4.0;
+                }
+                let active = if self.picker {
+                    Some(self.shown.len())
+                } else {
+                    self.selected.and_then(|s| self.shown.iter().position(|&i| i == s))
+                };
+                // Pastille de l'onglet actif : glisse d'un onglet à l'autre.
+                if let Some(a) = active {
+                    let hx = tween(ctx, Id::new("tab-x"), rects[a].left(), 0.28);
+                    let r = Rect::from_min_size(Pos2::new(hx, rects[a].top()), tab);
+                    p.rect_filled(r, CornerRadius::same(7), ACCENT_SOFT);
+                }
+                for (k, &i) in self.shown.iter().enumerate() {
+                    let v = &self.launchers[i];
+                    let r = rects[k];
+                    let resp = ui.interact(r, Id::new(("tab", v.id)), Sense::click());
+                    let is_active = active == Some(k);
+                    let h = hover_t(ctx, resp.id, resp.hovered() && !is_active);
+                    p.rect_filled(r, CornerRadius::same(7), ELEVATED.gamma_multiply(h));
+                    let lift = hover_t(ctx, resp.id.with("lift"), resp.hovered() || is_active);
+                    let ir = Rect::from_center_size(r.center(), Vec2::splat(22.0 + 2.0 * lift));
+                    match &v.icon {
+                        Some(tex) => {
+                            let tint = mix(Color32::from_gray(150), Color32::WHITE, lift);
+                            p.image(tex.id(), ir, uv(), tint);
+                        }
+                        None => {
+                            p.circle_filled(ir.center(), ir.width() / 2.0, v.accent.gamma_multiply(0.6 + 0.4 * lift));
+                            let initial = v.name.chars().next().unwrap_or('?').to_string();
+                            p.text(ir.center(), Align2::CENTER_CENTER, initial, semi(12.0), Color32::BLACK);
+                        }
+                    }
+                    let n = v.profiles.len();
+                    if n > 0 {
+                        let c = r.right_top() + Vec2::new(-6.0, 7.0);
+                        p.circle_filled(c, 7.0, if is_active { ACCENT_STRONG } else { INPUT });
+                        p.text(c, Align2::CENTER_CENTER, n.to_string(), semi(9.5), Color32::WHITE);
+                    }
+                    let label = format!("{} ({n} compte{})", v.name, if n > 1 { "s" } else { "" });
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_active, &label));
+                    let resp = resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
+                    if resp.clicked() && !is_active {
+                        nav = Some(Nav::Select(i));
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.add_enabled(!busy, egui::Button::new("Retirer de la barre")).clicked() {
+                            nav = Some(Nav::Remove(i));
+                            ui.close();
+                        }
+                        ui.label(RichText::new("Les comptes restent sauvegardés.").size(12.0).color(DIM));
+                    });
+                }
+                {
+                    let r = rects[self.shown.len()];
+                    let resp = ui.interact(r, Id::new("tab-add"), Sense::click());
+                    let is_active = self.picker;
+                    let h = hover_t(ctx, resp.id, resp.hovered() && !is_active);
+                    p.rect_filled(r, CornerRadius::same(7), ELEVATED.gamma_multiply(h));
+                    let lift = hover_t(ctx, resp.id.with("lift"), resp.hovered() || is_active);
+                    // Le « + » tourne d'un quart de tour au survol.
+                    plus_icon(&p, r.center(), 7.0, lift * std::f32::consts::FRAC_PI_2, mix(DIM, TEXT, lift), 2.0);
+                    let label = "Ajouter un launcher";
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+                    let resp = resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
+                    if resp.clicked() && !is_active {
+                        nav = Some(Nav::Picker);
+                    }
+                }
+
+                // Boutons de fenêtre, à droite.
+                let wb = Vec2::new(40.0, 32.0);
+                let close_r = Rect::from_min_size(Pos2::new(bar.right() - 8.0 - wb.x, cy - wb.y / 2.0), wb);
+                let min_r = close_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
+                let pin_r = min_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
+
+                let resp = window_button(ui, pin_r, "win-pin", if self.pinned { "Ne plus garder au premier plan" } else { "Garder au premier plan" }, false);
+                let on = hover_t(ctx, Id::new("pin-on"), self.pinned);
+                let h = hover_t(ctx, resp.id, resp.hovered());
+                pin_icon(&p, pin_r.center(), mix(mix(DIM, TEXT, h), ACCENT_STRONG, on), on);
+                if resp.clicked() {
+                    self.pinned = !self.pinned;
+                    let level = if self.pinned { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+                    ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
+                }
+
+                let resp = window_button(ui, min_r, "win-min", "Réduire", false);
+                let h = hover_t(ctx, resp.id, resp.hovered());
+                let c = min_r.center();
+                p.line_segment([c + Vec2::new(-6.0, 0.0), c + Vec2::new(6.0, 0.0)], Stroke::new(1.8_f32, mix(DIM, TEXT, h)));
+                if resp.clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+
+                let resp = window_button(ui, close_r, "win-close", "Fermer", true);
+                let h = hover_t(ctx, resp.id, resp.hovered());
+                let c = close_r.center();
+                let st = Stroke::new(1.8_f32, mix(DIM, Color32::WHITE, h));
+                p.line_segment([c + Vec2::new(-5.5, -5.5), c + Vec2::new(5.5, 5.5)], st);
+                p.line_segment([c + Vec2::new(-5.5, 5.5), c + Vec2::new(5.5, -5.5)], st);
+                if resp.clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+
+                // Titre centré, avec le logo de l'appli.
+                let galley = p.layout_no_wrap("AccountSwitcher".into(), heavy(16.5), MUTED);
+                let w = 22.0 + 8.0 + galley.size().x;
+                let left = bar.center().x - w / 2.0;
+                // Ne pas chevaucher les onglets si la fenêtre est étroite.
+                let left = left.max(x + 12.0);
+                if left + w < pin_r.left() - 8.0 {
+                    p.image(self.logo.id(), Rect::from_min_size(Pos2::new(left, cy - 11.0), Vec2::splat(22.0)), uv(), Color32::WHITE);
+                    p.galley(Pos2::new(left + 30.0, cy - galley.size().y / 2.0), galley, MUTED);
+                }
+            });
+        nav
+    }
+
+    // ---------- Barre d'état ----------
+    fn status_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("status")
+            .exact_height(32.0)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(SURFACE).inner_margin(Margin::symmetric(14, 0)))
+            .show(ctx, |ui| {
+                let r = ui.max_rect();
+                ui.painter().hline(r.x_range().expand(14.0), r.top(), Stroke::new(1.0_f32, BORDER_SUBTLE));
                 // Pas de roue qui clignote pour les actions quasi instantanées.
                 let show_busy = self.busy.as_ref().filter(|(_, _, t)| t.elapsed().as_millis() >= 250);
                 if let Some((_, _, t)) = &self.busy {
@@ -265,427 +488,662 @@ impl eframe::App for App {
                         ctx.request_repaint_after(std::time::Duration::from_millis(260));
                     }
                 }
-                ui.horizontal(|ui| match (show_busy, &self.status) {
-                    (Some((label, _, _)), _) => {
-                        ui.add(egui::Spinner::new().color(VIOLET));
-                        ui.label(RichText::new(label).color(TEXT));
-                    }
-                    (None, Some((ok, msg))) => {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 4.0, if *ok { GREEN } else { RED });
-                        ui.label(RichText::new(msg).color(TEXT));
-                    }
-                    (None, _) if self.busy.is_some() => {
-                        ui.label(RichText::new(" ").color(MUTED));
-                    }
-                    (None, None) => {
-                        ui.label(RichText::new("Prêt.").color(MUTED));
-                    }
-                });
-            });
-
-        // ---------- Contenu ----------
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin::same(24)))
-            .show(ctx, |ui| {
-                let sel = match self.selected {
-                    Some(s) if !self.picker => s,
-                    _ => {
-                        if let Some(i) = self.picker_view(ui) {
-                            self.add_launcher(i);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    match (show_busy, &self.status) {
+                        (Some((label, _, t)), _) => {
+                            ui.multiply_opacity(progress(ctx, *t, 0.25, FAST));
+                            ui.add(egui::Spinner::new().size(14.0).color(ACCENT_STRONG));
+                            ui.label(RichText::new(label).size(13.5).color(TEXT));
                         }
-                        return;
-                    }
-                };
-                let v = &self.launchers[sel];
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(v.name).size(26.0).strong().color(TEXT));
-                        let sub = match &v.current {
-                            Some(c) => format!("Compte actif : {c}"),
-                            None => "Aucun compte actif connu".into(),
-                        };
-                        ui.label(RichText::new(sub).color(MUTED));
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled_ui(!busy, |ui| {
-                            if primary_button(ui, "+  Ajouter un compte").clicked() {
-                                self.add = AddStep::Intro;
-                                self.new_name.clear();
-                                self.confirm_delete = None;
-                            }
-                        });
-                    });
-                });
-                ui.add_space(18.0);
-
-                ui.add_enabled_ui(!busy, |ui| {
-                    // Assistant d'ajout
-                    if self.add != AddStep::Closed {
-                        card(ui, true, |ui| {
-                            match self.add {
-                                AddStep::Intro => {
-                                    ui.label(RichText::new("Ajouter un compte").strong().size(16.0).color(TEXT));
-                                    ui.add_space(4.0);
-                                    ui.label(RichText::new(format!(
-                                        "1. Ouvre l'écran de connexion de {} sans déconnecter le compte actuel.\n\
-                                         2. Connecte-toi en cochant « rester connecté ».\n\
-                                         3. Reviens ici pour donner un nom au compte.",
-                                        v.name
-                                    )).color(MUTED));
-                                    ui.add_space(12.0);
-                                    ui.horizontal(|ui| {
-                                        if primary_button(ui, "Ouvrir l'écran de connexion").clicked() {
-                                            action = Some(Action::NewAccount);
-                                            self.add = AddStep::Name;
-                                        }
-                                        if ghost_button(ui, "Déjà connecté : passer").clicked() {
-                                            self.add = AddStep::Name;
-                                        }
-                                        if ghost_button(ui, "Annuler").clicked() {
-                                            self.add = AddStep::Closed;
-                                        }
-                                    });
-                                }
-                                AddStep::Name => {
-                                    ui.label(RichText::new("Nommer le compte connecté").strong().size(16.0).color(TEXT));
-                                    ui.add_space(4.0);
-                                    ui.label(RichText::new(format!(
-                                        "Une fois connecté dans {}, donne-lui un nom et sauvegarde.",
-                                        v.name
-                                    )).color(MUTED));
-                                    ui.add_space(12.0);
-                                    ui.label(RichText::new("Nom du compte").strong().color(TEXT));
-                                    ui.horizontal(|ui| {
-                                        let edit = ui.add(
-                                            egui::TextEdit::singleline(&mut self.new_name)
-                                                .hint_text("ex. : Malesteak")
-                                                .desired_width(220.0)
-                                                .margin(Margin::symmetric(10, 7)),
-                                        );
-                                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                        let name = self.new_name.trim().to_string();
-                                        let can = !name.is_empty();
-                                        if ui.add_enabled_ui(can, |ui| primary_button(ui, "Sauvegarder")).inner.clicked()
-                                            || (enter && can)
-                                        {
-                                            action = Some(Action::Save(name));
-                                            self.add = AddStep::Closed;
-                                        }
-                                        if ghost_button(ui, "Annuler").clicked() {
-                                            self.add = AddStep::Closed;
-                                        }
-                                    });
-                                }
-                                AddStep::Closed => {}
-                            }
-                        });
-                        ui.add_space(12.0);
-                    }
-
-                    // Liste des comptes
-                    if v.profiles.is_empty() && self.add == AddStep::Closed {
-                        ui.add_space(40.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("Aucun compte sauvegardé").size(18.0).color(TEXT));
-                            ui.label(RichText::new("Clique sur « Ajouter un compte » pour commencer.").color(MUTED));
-                        });
-                    }
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        for name in v.profiles.clone() {
-                            let active = v.current.as_deref() == Some(name.as_str());
-                            card(ui, false, |ui| {
-                                ui.horizontal(|ui| {
-                                    avatar(ui, &name, active);
-                                    ui.add_space(8.0);
-                                    let confirming = self.confirm_delete.as_deref() == Some(name.as_str());
-                                    let reserve = if confirming { 430.0 } else { 190.0 };
-                                    ui.vertical(|ui| {
-                                        ui.set_max_width((ui.available_width() - reserve).max(80.0));
-                                        ui.add_space(2.0);
-                                        ui.add(egui::Label::new(RichText::new(&name).size(16.0).strong().color(TEXT)).truncate());
-                                        if active {
-                                            ui.label(RichText::new("Connecté").size(12.0).color(GREEN));
-                                        } else {
-                                            ui.label(RichText::new("Sauvegardé").size(12.0).color(MUTED));
-                                        }
-                                    });
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if confirming {
-                                            if danger_button(ui, "Supprimer le compte").clicked() {
-                                                action = Some(Action::Delete(name.clone()));
-                                            }
-                                            if ghost_button(ui, "Garder").clicked() {
-                                                self.confirm_delete = None;
-                                            }
-                                            ui.label(RichText::new("Effacer cette sauvegarde ?").color(TEXT));
-                                        } else {
-                                            if trash_button(ui, &format!("Supprimer « {name} »")).clicked() {
-                                                self.confirm_delete = Some(name.clone());
-                                            }
-                                            if active {
-                                                active_pill(ui);
-                                            } else if primary_button(ui, "Basculer").clicked() {
-                                                action = Some(Action::Switch(name.clone()));
-                                            }
-                                        }
-                                    });
-                                });
-                            });
-                            ui.add_space(8.0);
+                        (None, Some((ok, msg))) => {
+                            let t = progress(ctx, self.status_at, 0.0, 0.35);
+                            ui.multiply_opacity(t);
+                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                            let col = if *ok { ACCENT_STRONG } else { DANGER };
+                            // Petit « ping » à l'arrivée d'un nouveau message.
+                            ui.painter().circle_filled(rect.center(), 4.0 + 5.0 * t, col.gamma_multiply(0.35 * (1.0 - t)));
+                            ui.painter().circle_filled(rect.center(), 4.0, col);
+                            ui.add(egui::Label::new(RichText::new(msg).size(13.5).color(TEXT)).truncate());
                         }
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new("Astuce : ne clique jamais sur « Se déconnecter » dans le launcher, ça invalide le compte sauvegardé.")
-                                .size(12.5)
-                                .color(MUTED),
-                        );
-                    });
+                        (None, _) if self.busy.is_some() => {}
+                        (None, None) => {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                            ui.painter().circle_filled(rect.center(), 4.0, ACCENT);
+                            ui.label(RichText::new("Prêt").size(13.5).color(MUTED));
+                        }
+                    }
                 });
+                // À droite : rappel « 100 % local » et version.
+                let p = ui.painter();
+                let right = r.right_center();
+                let ver = p.layout_no_wrap(format!("v{}", env!("CARGO_PKG_VERSION")), FontId::proportional(13.0), DIM);
+                let vx = right.x - ver.size().x;
+                let local = p.layout_no_wrap("100 % local".into(), FontId::proportional(13.0), DIM);
+                let lx = vx - 18.0 - local.size().x;
+                if lx - 20.0 > r.left() + 260.0 {
+                    shield_icon(p, Pos2::new(lx - 11.0, right.y), ACCENT);
+                    p.galley(Pos2::new(lx, right.y - local.size().y / 2.0), local, DIM);
+                    p.galley(Pos2::new(vx, right.y - ver.size().y / 2.0), ver, DIM);
+                }
             });
-
-        if let Some(a) = action {
-            self.start(ctx, a);
-        }
     }
-}
 
-impl App {
+    // ---------- Page d'un launcher ----------
+    fn launcher_view(&mut self, ui: &mut egui::Ui, sel: usize, busy: bool, action: &mut Option<Action>) {
+        let ctx = ui.ctx().clone();
+        let v = &self.launchers[sel];
+        let (vname, vicon, vaccent) = (v.name, v.icon.clone(), v.accent);
+        let profiles = v.profiles.clone();
+        let current = v.current.clone();
+
+        // En-tête : logo, nom, compte actif, bouton d'ajout.
+        ui.horizontal(|ui| {
+            launcher_icon(ui, vname, vicon.as_ref(), vaccent, 36.0);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(vname).font(heavy(21.0)).color(TEXT));
+                match &current {
+                    Some(c) => {
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append("Compte actif : ", 0.0, egui::TextFormat::simple(FontId::proportional(13.5), DIM));
+                        job.append(c, 0.0, egui::TextFormat::simple(semi(13.5), ACCENT_STRONG));
+                        ui.label(job);
+                    }
+                    None => {
+                        ui.label(RichText::new("Aucun compte actif connu").size(13.5).color(DIM));
+                    }
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(!busy && self.add == AddStep::Closed, |ui| {
+                    if button(ui, "+  Ajouter un compte", Kind::Primary).clicked() {
+                        self.add = AddStep::Intro;
+                        self.new_name.clear();
+                        self.confirm_delete = None;
+                    }
+                });
+            });
+        });
+        ui.add_space(14.0);
+
+        ui.add_enabled_ui(!busy, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                // Assistant d'ajout (apparaît en fondu).
+                if self.add != AddStep::Closed {
+                    let t = ctx.animate_bool_with_time_and_easing(Id::new(("add-open", self.add as u8)), true, 0.25, easing::cubic_out);
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(t);
+                        self.add_wizard(ui, vname, action);
+                    });
+                    ui.add_space(12.0);
+                } else {
+                    ctx.animate_bool_with_time(Id::new(("add-open", AddStep::Intro as u8)), false, 0.0);
+                    ctx.animate_bool_with_time(Id::new(("add-open", AddStep::Name as u8)), false, 0.0);
+                }
+
+                if profiles.is_empty() && self.add == AddStep::Closed {
+                    ui.add_space(30.0);
+                    ui.vertical_centered(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+                        ui.painter().rect(r, CornerRadius::same(14), SURFACE, Stroke::new(2.0_f32, BORDER), StrokeKind::Inside);
+                        plus_icon(ui.painter(), r.center(), 10.0, 0.0, DIM, 2.4);
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("Aucun compte sauvegardé").font(semi(17.0)).color(TEXT));
+                        ui.label(RichText::new(format!("Ajoute ton premier compte {vname} pour pouvoir basculer en un clic.")).color(DIM));
+                        ui.add_space(10.0);
+                        if button(ui, "Ajouter un compte", Kind::Primary).clicked() {
+                            self.add = AddStep::Intro;
+                            self.new_name.clear();
+                        }
+                    });
+                }
+
+                // Grille de cartes, 2 colonnes si la place le permet.
+                let gap = 12.0;
+                let avail = ui.available_width();
+                let cols = if avail >= 620.0 { 2 } else { 1 };
+                let elapsed = self.page_at.elapsed().as_secs_f32();
+                for (row, chunk) in profiles.chunks(cols).enumerate() {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.columns(cols, |cs| {
+                        for (col, name) in chunk.iter().enumerate() {
+                            let ui = &mut cs[col];
+                            let idx = row * cols + col;
+                            // Apparition en cascade des cartes.
+                            let t = easing::cubic_out(((elapsed - 0.06 - idx as f32 * 0.045) / 0.3).clamp(0.0, 1.0));
+                            if t < 1.0 {
+                                ctx.request_repaint();
+                            }
+                            ui.multiply_opacity(t);
+                            ui.with_visual_transform(TSTransform::from_translation(Vec2::new(0.0, (1.0 - t) * 12.0)), |ui| {
+                                self.account_card(ui, name, current.as_deref() == Some(name.as_str()), vname, action);
+                            });
+                        }
+                    });
+                    ui.add_space(gap - ui.spacing().item_spacing.y);
+                }
+
+                if !profiles.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Astuce : ne clique jamais sur « Se déconnecter » dans le launcher, ça invalide le compte sauvegardé.")
+                            .size(12.5)
+                            .color(DIM),
+                    );
+                }
+            });
+        });
+    }
+
+    fn add_wizard(&mut self, ui: &mut egui::Ui, vname: &str, action: &mut Option<Action>) {
+        let step = self.add;
+        card(ui, Id::new("add-card"), true, |ui| {
+            let (n, title) = match step {
+                AddStep::Name => (2, "Nommer le compte connecté"),
+                _ => (1, "Ajouter un compte"),
+            };
+            card_header(ui, title, |ui| {
+                // Indicateur d'étape façon contrôle segmenté.
+                segmented(ui, &["1. Connexion", "2. Nom"], n - 1);
+            });
+            match step {
+                AddStep::Intro => {
+                    ui.label(
+                        RichText::new(format!(
+                            "1. Ouvre l'écran de connexion de {vname} sans déconnecter le compte actuel.\n\
+                             2. Connecte-toi en cochant « rester connecté ».\n\
+                             3. Reviens ici pour donner un nom au compte."
+                        ))
+                        .color(MUTED),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if button(ui, "Ouvrir l'écran de connexion", Kind::Primary).clicked() {
+                            *action = Some(Action::NewAccount);
+                            self.add = AddStep::Name;
+                            self.focus_name = true;
+                        }
+                        if button(ui, "Déjà connecté : passer", Kind::Ghost).clicked() {
+                            self.add = AddStep::Name;
+                            self.focus_name = true;
+                        }
+                        if button(ui, "Annuler", Kind::Ghost).clicked() {
+                            self.add = AddStep::Closed;
+                        }
+                    });
+                }
+                AddStep::Name => {
+                    ui.label(RichText::new(format!("Une fois connecté dans {vname}, donne-lui un nom et sauvegarde.")).color(MUTED));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.new_name)
+                                .hint_text("Nom du compte, ex. : Malesteak")
+                                .font(FontId::proportional(15.0))
+                                .desired_width(260.0)
+                                .margin(Margin::symmetric(12, 9)),
+                        );
+                        if std::mem::take(&mut self.focus_name) {
+                            edit.request_focus();
+                        }
+                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let name = self.new_name.trim().to_string();
+                        let can = !name.is_empty();
+                        if ui.add_enabled_ui(can, |ui| button(ui, "Sauvegarder", Kind::Primary)).inner.clicked() || (enter && can) {
+                            *action = Some(Action::Save(name));
+                            self.add = AddStep::Closed;
+                        }
+                        if button(ui, "Annuler", Kind::Ghost).clicked() {
+                            self.add = AddStep::Closed;
+                        }
+                    });
+                }
+                AddStep::Closed => {}
+            }
+        });
+    }
+
+    fn account_card(&mut self, ui: &mut egui::Ui, name: &str, active: bool, vname: &str, action: &mut Option<Action>) {
+        let confirming = self.confirm_delete.as_deref() == Some(name);
+        card(ui, Id::new(("acc", name)), active, |ui| {
+            ui.horizontal(|ui| {
+                avatar(ui, name, active);
+                ui.add_space(2.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if active {
+                        pill(ui, "ACTIF", ACCENT_SOFT, Color32::WHITE);
+                    } else {
+                        pill(ui, "SAUVEGARDÉ", ELEVATED, DIM);
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(name).font(semi(16.5)).color(TEXT)).truncate());
+                    });
+                });
+            });
+            divider(ui);
+            let desc = if confirming {
+                "Effacer cette sauvegarde ? Le compte lui-même n'est pas touché.".to_string()
+            } else if active {
+                format!("Connecté en ce moment sur {vname}.")
+            } else {
+                format!("Prêt. Basculer redémarre {vname} sur ce compte.")
+            };
+            ui.add(egui::Label::new(RichText::new(desc).size(13.5).color(if confirming { DANGER } else { DIM })).truncate());
+            ui.add_space(10.0);
+            row_right(ui, |ui| {
+                if confirming {
+                    if button(ui, "Supprimer", Kind::Danger).clicked() {
+                        *action = Some(Action::Delete(name.to_string()));
+                    }
+                    if button(ui, "Garder", Kind::Ghost).clicked() {
+                        self.confirm_delete = None;
+                    }
+                } else {
+                    if active {
+                        ui.add_enabled_ui(false, |ui| button(ui, "Connecté", Kind::Primary));
+                    } else if button(ui, "Basculer", Kind::Primary).clicked() {
+                        *action = Some(Action::Switch(name.to_string()));
+                    }
+                    if trash_button(ui, &format!("Supprimer « {name} »")).clicked() {
+                        self.confirm_delete = Some(name.to_string());
+                    }
+                }
+            });
+        });
+    }
+
     /// Écran « Ajouter un launcher ». Renvoie le launcher choisi.
     fn picker_view(&mut self, ui: &mut egui::Ui) -> Option<usize> {
         let mut chosen = None;
         let first = self.shown.is_empty();
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
                 let title = if first { "Bienvenue !" } else { "Ajouter un launcher" };
-                ui.label(RichText::new(title).size(26.0).strong().color(TEXT));
+                ui.label(RichText::new(title).font(heavy(21.0)).color(TEXT));
                 let sub = if first {
-                    "Choisis le launcher dont tu veux gérer les comptes. Tu pourras en ajouter d'autres avec le + à gauche."
+                    "Choisis le launcher dont tu veux gérer les comptes. Tu pourras en ajouter d'autres avec le + en haut."
                 } else {
-                    "Choisis un launcher à ajouter dans la barre de gauche."
+                    "Choisis un launcher à ajouter dans la barre du haut."
                 };
-                ui.label(RichText::new(sub).color(MUTED));
+                ui.label(RichText::new(sub).size(13.5).color(DIM));
             });
             if !first {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ghost_button(ui, "Annuler").clicked() {
+                    if button(ui, "Annuler", Kind::Ghost).clicked() {
                         self.picker = false;
                     }
                 });
             }
         });
-        ui.add_space(18.0);
+        ui.add_space(14.0);
         let mut available: Vec<usize> = (0..self.launchers.len()).filter(|i| !self.shown.contains(i)).collect();
         // Les launchers installés d'abord.
         available.sort_by_key(|&i| !self.launchers[i].installed);
         if available.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Tous les launchers sont déjà ajoutés").size(18.0).color(TEXT));
-                ui.label(RichText::new("D'autres launchers arriveront dans les prochaines versions.").color(MUTED));
+                ui.label(RichText::new("Tous les launchers sont déjà ajoutés").font(semi(17.0)).color(TEXT));
+                ui.label(RichText::new("D'autres launchers arriveront dans les prochaines versions.").color(DIM));
             });
             return None;
         }
+        let ctx = ui.ctx().clone();
+        let elapsed = self.page_at.elapsed().as_secs_f32();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for i in available {
-                let v = &self.launchers[i];
-                card(ui, false, |ui| {
-                    ui.horizontal(|ui| {
-                        launcher_icon(ui, v.name, v.icon.as_ref(), v.accent, 40.0);
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            ui.add_space(2.0);
-                            ui.label(RichText::new(v.name).size(16.0).strong().color(TEXT));
-                            let mut info = if v.installed { "Installé sur ce PC".to_string() } else { "Non détecté sur ce PC".to_string() };
-                            if !v.profiles.is_empty() {
-                                let n = v.profiles.len();
-                                info.push_str(&format!(" · {n} compte{} sauvegardé{}", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }));
-                            }
-                            ui.label(RichText::new(info).size(12.0).color(if v.installed { GREEN } else { MUTED }));
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if primary_button(ui, "Ajouter").clicked() {
-                                chosen = Some(i);
-                            }
-                        });
-                    });
+            let gap = 12.0;
+            let avail = ui.available_width();
+            let cols = if avail >= 620.0 { 2 } else { 1 };
+            for (row, chunk) in available.chunks(cols).enumerate() {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.columns(cols, |cs| {
+                    for (col, &i) in chunk.iter().enumerate() {
+                        let ui = &mut cs[col];
+                        let idx = row * cols + col;
+                        let t = easing::cubic_out(((elapsed - 0.06 - idx as f32 * 0.045) / 0.3).clamp(0.0, 1.0));
+                        if t < 1.0 {
+                            ctx.request_repaint();
+                        }
+                        let v = &self.launchers[i];
+                        {
+                            ui.multiply_opacity(t);
+                            ui.with_visual_transform(TSTransform::from_translation(Vec2::new(0.0, (1.0 - t) * 12.0)), |ui| {
+                                card(ui, Id::new(("pick", v.id)), false, |ui| {
+                                    ui.horizontal(|ui| {
+                                        launcher_icon(ui, v.name, v.icon.as_ref(), v.accent, 30.0);
+                                        ui.add_space(2.0);
+                                        ui.label(RichText::new(v.name).font(semi(16.5)).color(TEXT));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if v.installed {
+                                                pill(ui, "INSTALLÉ", ACCENT_SOFT, Color32::WHITE);
+                                            } else {
+                                                pill(ui, "NON DÉTECTÉ", ELEVATED, DIM);
+                                            }
+                                        });
+                                    });
+                                    divider(ui);
+                                    let n = v.profiles.len();
+                                    let info = if n > 0 {
+                                        format!("{n} compte{} déjà sauvegardé{}.", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" })
+                                    } else if v.installed {
+                                        "Détecté sur ce PC, prêt à l'emploi.".to_string()
+                                    } else {
+                                        "Pas trouvé sur ce PC, tu peux quand même l'ajouter.".to_string()
+                                    };
+                                    ui.label(RichText::new(info).size(13.5).color(DIM));
+                                    ui.add_space(10.0);
+                                    row_right(ui, |ui| {
+                                        if button(ui, "Ajouter", Kind::Primary).clicked() {
+                                            chosen = Some(i);
+                                        }
+                                    });
+                                });
+                            });
+                        }
+                    }
                 });
-                ui.add_space(8.0);
+                ui.add_space(gap - ui.spacing().item_spacing.y);
             }
         });
         chosen
     }
 }
 
-// ---------- Composants ----------
+// ---------- Animations ----------
 
-/// Logo du launcher, ou son initiale sur une pastille de couleur.
-fn launcher_icon(ui: &mut egui::Ui, name: &str, icon: Option<&egui::TextureHandle>, accent: Color32, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
-    let p = ui.painter();
-    match icon {
-        Some(tex) => {
-            p.image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-        }
-        None => {
-            p.circle_filled(rect.center(), size / 2.0, accent);
-            let initial = name.chars().next().unwrap_or('?').to_string();
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(size * 0.5), Color32::BLACK);
-        }
+/// Avancement (0 → 1, adouci) d'une animation lancée à `start`, après `delay`.
+fn progress(ctx: &egui::Context, start: Instant, delay: f32, dur: f32) -> f32 {
+    let t = ((start.elapsed().as_secs_f32() - delay) / dur).clamp(0.0, 1.0);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    easing::cubic_out(t)
+}
+
+/// Transition douce d'un état survolé / actif.
+fn hover_t(ctx: &egui::Context, id: Id, on: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id.with("hover"), on, FAST, easing::cubic_out)
+}
+
+#[derive(Clone, Copy)]
+struct Tween {
+    from: f32,
+    to: f32,
+    start: f64,
+}
+
+/// Valeur qui glisse vers `target` en `dur` secondes (sortie adoucie).
+fn tween(ctx: &egui::Context, id: Id, target: f32, dur: f32) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let at = |tw: &Tween| {
+        let t = (((now - tw.start) as f32) / dur).clamp(0.0, 1.0);
+        (tw.from + (tw.to - tw.from) * easing::cubic_out(t), t)
+    };
+    let mut tw = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || Tween { from: target, to: target, start: 0.0 }));
+    if tw.to != target {
+        tw = Tween { from: at(&tw).0, to: target, start: now };
+        ctx.data_mut(|d| d.insert_temp(id, tw));
+    }
+    let (v, t) = at(&tw);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    v
+}
+
+/// Poignées de redimensionnement sur les bords de la fenêtre sans bordure.
+fn resize_edges(ctx: &egui::Context) {
+    use egui::{CursorIcon as C, ResizeDirection as D};
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let r = ctx.screen_rect();
+    let m = 5.0;
+    let (l, rt, t, b) = (pos.x - r.left() < m, r.right() - pos.x < m, pos.y - r.top() < m, r.bottom() - pos.y < m);
+    let dir = match (l, rt, t, b) {
+        (true, _, true, _) => (D::NorthWest, C::ResizeNorthWest),
+        (_, true, true, _) => (D::NorthEast, C::ResizeNorthEast),
+        (true, _, _, true) => (D::SouthWest, C::ResizeSouthWest),
+        (_, true, _, true) => (D::SouthEast, C::ResizeSouthEast),
+        (true, ..) => (D::West, C::ResizeWest),
+        (_, true, ..) => (D::East, C::ResizeEast),
+        (_, _, true, _) => (D::North, C::ResizeNorth),
+        (_, _, _, true) => (D::South, C::ResizeSouth),
+        _ => return,
+    };
+    ctx.set_cursor_icon(dir.1);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir.0));
     }
 }
 
-/// Tuile « + » de la barre latérale : ouvre l'écran d'ajout de launcher.
-fn add_tile(ui: &mut egui::Ui, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(60.0), egui::Sense::click());
-    let p = ui.painter();
-    let hot = selected || resp.hovered();
-    if selected {
-        p.rect_filled(rect, CornerRadius::same(12), CARD_HOVER);
-        let bar = egui::Rect::from_min_max(rect.left_top() - Vec2::new(12.0, 0.0), rect.left_bottom() - Vec2::new(8.0, 0.0));
-        p.rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, VIOLET);
+// ---------- Thème ----------
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut f = egui::FontDefinitions::default();
+    for (key, bytes) in [
+        ("rf-regular", &include_bytes!("../assets/fonts/RobotoFlex-Regular.ttf")[..]),
+        ("rf-semibold", &include_bytes!("../assets/fonts/RobotoFlex-SemiBold.ttf")[..]),
+        ("rf-heavy", &include_bytes!("../assets/fonts/RobotoFlex-ExtraBold.ttf")[..]),
+    ] {
+        f.font_data.insert(key.into(), Arc::new(egui::FontData::from_static(bytes)));
     }
-    let inner = rect.shrink(10.0);
-    let color = if hot { FOCUS } else { BORDER };
-    p.rect_stroke(inner, CornerRadius::same(10), Stroke::new(1.5_f32, color), egui::StrokeKind::Inside);
-    let c = rect.center();
-    let col = if hot { Color32::WHITE } else { MUTED };
-    p.line_segment([c - Vec2::new(8.0, 0.0), c + Vec2::new(8.0, 0.0)], Stroke::new(2.0_f32, col));
-    p.line_segment([c - Vec2::new(0.0, 8.0), c + Vec2::new(0.0, 8.0)], Stroke::new(2.0_f32, col));
-    let label = "Ajouter un launcher";
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    resp.on_hover_text(label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .with_focus_ring()
+    // Les polices par défaut d'egui restent en secours (symboles, accents rares).
+    let fallback = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    f.families.entry(FontFamily::Proportional).or_default().insert(0, "rf-regular".into());
+    for (fam, key) in [("semibold", "rf-semibold"), ("heavy", "rf-heavy")] {
+        let mut list = vec![key.to_string()];
+        list.extend(fallback.iter().cloned());
+        f.families.insert(FontFamily::Name(fam.into()), list);
+    }
+    ctx.set_fonts(f);
+}
+
+fn semi(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+fn heavy(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("heavy".into()))
 }
 
 fn apply_theme(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = SIDEBAR;
-    v.extreme_bg_color = Color32::from_rgb(12, 13, 26);
+    v.panel_fill = BASE;
+    v.window_fill = ELEVATED;
+    v.window_stroke = Stroke::new(1.0_f32, BORDER);
+    v.window_corner_radius = CornerRadius::same(8);
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.popup_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(140) };
+    v.extreme_bg_color = Color32::from_rgb(18, 18, 20);
+    v.text_edit_bg_color = Some(Color32::from_rgb(18, 18, 20));
     v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = VIOLET;
-    v.widgets.inactive.corner_radius = CornerRadius::same(8);
-    v.widgets.hovered.corner_radius = CornerRadius::same(8);
-    v.widgets.active.corner_radius = CornerRadius::same(8);
+    v.selection.bg_fill = ACCENT_SOFT;
+    v.selection.stroke = Stroke::new(1.0_f32, ACCENT_STRONG);
+    v.text_cursor.stroke = Stroke::new(2.0_f32, ACCENT_STRONG);
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
+        w.corner_radius = CornerRadius::same(6);
+    }
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    v.widgets.inactive.weak_bg_fill = INPUT;
+    v.widgets.hovered.weak_bg_fill = ELEVATED;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_FOCUS);
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(8.0, 8.0);
-        s.spacing.interact_size.y = 36.0;
-        s.spacing.button_padding = Vec2::new(16.0, 8.0);
+        s.spacing.item_spacing = Vec2::new(8.0, 6.0);
+        s.spacing.interact_size.y = 34.0;
+        s.spacing.button_padding = Vec2::new(14.0, 7.0);
+        s.spacing.menu_margin = Margin::same(6);
+        s.spacing.scroll = egui::style::ScrollStyle::floating();
+        s.animation_time = 0.18;
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.5));
+        s.text_styles.insert(egui::TextStyle::Button, semi(14.0));
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
     });
 }
 
-fn card<R>(ui: &mut egui::Ui, highlight: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let stroke = if highlight { Stroke::new(1.5_f32, VIOLET) } else { Stroke::new(1.0_f32, BORDER) };
-    Frame::new()
-        .fill(CARD)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(14))
+// ---------- Composants ----------
+
+fn uv() -> Rect {
+    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
+}
+
+/// Carte sombre au liseré qui s'éclaire au survol.
+fn card<R>(ui: &mut egui::Ui, id: Id, highlight: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let last: Option<Rect> = ctx.data(|d| d.get_temp(id));
+    let hovered = last.is_some_and(|r| ui.rect_contains_pointer(r)) && ui.is_enabled();
+    let h = hover_t(&ctx, id, hovered);
+    let hl = ctx.animate_bool_with_time_and_easing(id.with("hl"), highlight, 0.25, easing::cubic_out);
+    let stroke = mix(mix(BORDER, BORDER_FOCUS, h), ACCENT, hl);
+    let resp = Frame::new()
+        .fill(mix(SURFACE, SURFACE_HOVER, h))
+        .stroke(Stroke::new(2.0_f32, stroke))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
-        })
-        .inner
+        });
+    ctx.data_mut(|d| d.insert_temp(id, resp.response.rect));
+    resp.inner
 }
 
-fn avatar(ui: &mut egui::Ui, name: &str, active: bool) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-    let hue = name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 360;
-    let color: Color32 = egui::ecolor::Hsva::new(hue as f32 / 360.0, 0.55, 0.75, 1.0).into();
+/// Rangée de boutons alignés à droite, de hauteur fixe.
+fn row_right(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(Vec2::new(w, 36.0), Layout::right_to_left(Align::Center), add);
+}
+
+/// Ligne d'en-tête de carte : titre à gauche, contrôle à droite, séparateur.
+fn card_header(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).font(semi(16.5)).color(TEXT));
+        ui.with_layout(Layout::right_to_left(Align::Center), right);
+    });
+    divider(ui);
+}
+
+fn divider(ui: &mut egui::Ui) {
+    ui.add_space(6.0);
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.5_f32, BORDER_SUBTLE));
+    ui.add_space(10.0);
+}
+
+/// Contrôle segmenté en lecture seule (le segment actif est vert).
+fn segmented(ui: &mut egui::Ui, items: &[&str], active: usize) {
+    let font = semi(13.0);
+    let galleys: Vec<_> = items.iter().map(|s| ui.painter().layout_no_wrap(s.to_string(), font.clone(), TEXT)).collect();
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 22.0).collect();
+    let total: f32 = widths.iter().sum();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total + 4.0, 30.0), Sense::hover());
     let p = ui.painter();
-    p.circle_filled(rect.center(), 22.0, color);
-    if active {
-        p.circle_stroke(rect.center(), 23.5, Stroke::new(2.0_f32, GREEN));
+    p.rect(rect, CornerRadius::same(7), INPUT.gamma_multiply(0.6), Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+    let mut x = rect.left() + 2.0;
+    let mut seg = Vec::new();
+    for w in &widths {
+        seg.push(Rect::from_min_size(Pos2::new(x, rect.top() + 2.0), Vec2::new(*w, rect.height() - 4.0)));
+        x += w;
     }
-    let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-    p.text(rect.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(20.0), Color32::WHITE);
+    let hx = tween(ui.ctx(), ui.id().with("seg"), seg[active].left(), 0.28);
+    let hw = tween(ui.ctx(), ui.id().with("segw"), seg[active].width(), 0.28);
+    p.rect_filled(Rect::from_min_size(Pos2::new(hx, seg[active].top()), Vec2::new(hw, seg[active].height())), CornerRadius::same(5), ACCENT_SOFT);
+    for (k, (g, r)) in galleys.into_iter().zip(seg).enumerate() {
+        let c = if k == active { Color32::WHITE } else { DIM };
+        p.galley(r.center() - g.size() / 2.0, g, c);
+    }
 }
 
-fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let fill = if ui.is_enabled() { lerp(VIOLET, BLUE, 0.35) } else { BORDER };
-    ui.add(
-        egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
-            .fill(fill)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(0.0, 36.0)),
-    )
-    .with_focus_ring()
+/// Petite étiquette en capitales (ACTIF, INSTALLÉ…).
+fn pill(ui: &mut egui::Ui, text: &str, fill: Color32, color: Color32) {
+    let g = ui.painter().layout_no_wrap(text.to_string(), semi(11.5), color);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 20.0, 24.0), Sense::hover());
+    ui.painter().rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0_f32, BORDER.gamma_multiply(0.6)), StrokeKind::Inside);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
 }
 
-fn ghost_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).color(TEXT))
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(0.0, 36.0)),
-    )
-    .with_focus_ring()
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Primary,
+    Ghost,
+    Danger,
 }
 
-fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
-            .fill(RED)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(8))
-            .min_size(Vec2::new(0.0, 36.0)),
-    )
-    .with_focus_ring()
-}
-
-fn nav_item(
-    ui: &mut egui::Ui,
-    name: &str,
-    icon: Option<&egui::TextureHandle>,
-    count: usize,
-    accent: Color32,
-    selected: bool,
-) -> egui::Response {
-    // Tuile carrée : le logo au centre, le nombre de comptes en pastille.
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(60.0), egui::Sense::click());
-    let p = ui.painter();
-    let bg = if selected {
-        CARD_HOVER
-    } else if resp.hovered() {
-        CARD
-    } else {
-        Color32::TRANSPARENT
+/// Bouton dessiné à la main : couleur qui fond au survol, léger
+/// enfoncement au clic.
+fn button(ui: &mut egui::Ui, text: &str, kind: Kind) -> egui::Response {
+    let font = semi(14.0);
+    let g = ui.painter().layout_no_wrap(text.to_string(), font, TEXT);
+    let size = Vec2::new(g.size().x + 30.0, 36.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    let ctx = ui.ctx().clone();
+    let h = hover_t(&ctx, resp.id, enabled && resp.hovered());
+    let down = ctx.animate_bool_with_time_and_easing(resp.id.with("down"), enabled && resp.is_pointer_button_down_on(), 0.08, easing::quadratic_out);
+    let (fill, fill_h, stroke, stroke_h, txt) = match kind {
+        Kind::Primary => (ACCENT_SOFT, ACCENT, ACCENT_SOFT, ACCENT_STRONG, Color32::WHITE),
+        Kind::Ghost => (ELEVATED.gamma_multiply(0.0), ELEVATED, BORDER, BORDER_FOCUS, MUTED),
+        Kind::Danger => (DANGER_SOFT, Color32::from_rgb(170, 52, 46), DANGER_SOFT, DANGER, Color32::WHITE),
     };
-    p.rect_filled(rect, CornerRadius::same(12), bg);
-    if selected {
-        // Barre de sélection sur toute la hauteur de la tuile, collée au bord.
-        let bar = egui::Rect::from_min_max(rect.left_top() - Vec2::new(12.0, 0.0), rect.left_bottom() - Vec2::new(8.0, 0.0));
-        p.rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, VIOLET);
-    }
-    let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(36.0));
+    let r = Rect::from_center_size(rect.center() + Vec2::new(0.0, down), rect.size() * (1.0 - 0.025 * down));
+    let (fill, stroke, txt) = if enabled {
+        (mix(fill, fill_h, h), mix(stroke, stroke_h, h), mix(txt, Color32::WHITE, h))
+    } else if kind == Kind::Primary {
+        (ACCENT_DEEP, ACCENT_DEEP, Color32::from_rgb(150, 200, 158))
+    } else {
+        (Color32::TRANSPARENT, BORDER_SUBTLE, DIM)
+    };
+    let p = ui.painter();
+    p.rect(r, CornerRadius::same(7), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    p.galley(r.center() - g.size() / 2.0, g, txt);
+    let label = text.to_string();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label));
+    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    resp.with_focus_ring()
+}
+
+/// Bouton de la barre de titre (fond qui apparaît au survol, rouge pour Fermer).
+fn window_button(ui: &mut egui::Ui, r: Rect, id: &str, tip: &str, close: bool) -> egui::Response {
+    let resp = ui.interact(r, Id::new(id), Sense::click());
+    let h = hover_t(ui.ctx(), resp.id, resp.hovered());
+    let fill = if close { Color32::from_rgb(196, 43, 28) } else { ELEVATED };
+    ui.painter().rect_filled(r, CornerRadius::same(6), fill.gamma_multiply(h));
+    let tip = tip.to_string();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &tip));
+    resp.on_hover_text(tip)
+}
+
+/// Logo du launcher, ou son initiale sur une pastille de couleur.
+fn launcher_icon(ui: &mut egui::Ui, name: &str, icon: Option<&egui::TextureHandle>, accent: Color32, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter();
     match icon {
         Some(tex) => {
-            let tint = if selected || resp.hovered() { Color32::WHITE } else { Color32::from_gray(185) };
-            p.image(tex.id(), icon_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+            p.image(tex.id(), rect, uv(), Color32::WHITE);
         }
         None => {
-            // Pas d'icône trouvée : initiale du launcher.
-            p.circle_filled(rect.center(), 18.0, accent);
+            p.circle_filled(rect.center(), size / 2.0, accent);
             let initial = name.chars().next().unwrap_or('?').to_string();
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(18.0), Color32::BLACK);
+            p.text(rect.center(), Align2::CENTER_CENTER, initial, heavy(size * 0.5), Color32::BLACK);
         }
     }
-    if count > 0 {
-        let c = rect.right_top() + Vec2::new(-10.0, 10.0);
-        p.circle_filled(c, 9.0, VIOLET);
-        p.text(c, egui::Align2::CENTER_CENTER, count.to_string(), egui::FontId::proportional(11.5), Color32::WHITE);
+}
+
+/// Initiale du compte sur un carré arrondi, teinte dérivée du nom.
+fn avatar(ui: &mut egui::Ui, name: &str, active: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+    let hue = name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 360;
+    let color: Color32 = egui::ecolor::Hsva::new(hue as f32 / 360.0, 0.45, 0.55, 1.0).into();
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(8), color);
+    if active {
+        p.rect_stroke(rect.expand(2.5), CornerRadius::same(10), Stroke::new(2.0_f32, ACCENT_STRONG), StrokeKind::Inside);
     }
-    let label = format!("{name} ({count} compte{})", if count > 1 { "s" } else { "" });
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &label));
-    resp.on_hover_text(label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .with_focus_ring()
+    let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+    p.text(rect.center(), Align2::CENTER_CENTER, initial, heavy(17.0), Color32::WHITE);
 }
 
 trait FocusRing {
@@ -698,61 +1156,83 @@ impl FocusRing for egui::Response {
         if self.has_focus() {
             self.ctx.layer_painter(self.layer_id).rect_stroke(
                 self.rect.expand(2.0),
-                CornerRadius::same(10),
-                Stroke::new(2.0_f32, FOCUS),
-                egui::StrokeKind::Outside,
+                CornerRadius::same(9),
+                Stroke::new(2.0_f32, ACCENT_STRONG),
+                StrokeKind::Outside,
             );
         }
         self
     }
 }
 
-/// Bouton icône « corbeille » dessiné en vecteur (pas d'emoji), avec un nom
-/// accessible et une info-bulle.
+/// Bouton icône « corbeille » dessiné en vecteur, avec info-bulle.
 fn trash_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
-    let hovered = resp.hovered() || resp.has_focus();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    let h = hover_t(ui.ctx(), resp.id, resp.hovered() || resp.has_focus());
     let p = ui.painter();
     p.rect(
         rect,
-        CornerRadius::same(8),
-        if hovered { Color32::from_rgb(60, 24, 32) } else { Color32::TRANSPARENT },
-        Stroke::new(1.0_f32, if hovered { RED } else { BORDER }),
-        egui::StrokeKind::Inside,
+        CornerRadius::same(7),
+        DANGER_SOFT.gamma_multiply(0.6 * h),
+        Stroke::new(1.0_f32, mix(BORDER, DANGER, h)),
+        StrokeKind::Inside,
     );
-    let c = if hovered { Color32::from_rgb(252, 165, 165) } else { MUTED };
-    let st = Stroke::new(1.6_f32, c);
+    let st = Stroke::new(1.6_f32, mix(DIM, Color32::from_rgb(255, 180, 172), h));
     let o = rect.center();
     let v = |x: f32, y: f32| o + Vec2::new(x, y);
-    p.line_segment([v(-7.0, -5.0), v(7.0, -5.0)], st); // couvercle
-    p.line_segment([v(-2.5, -8.0), v(2.5, -8.0)], st); // poignée
-    p.line_segment([v(-2.5, -8.0), v(-2.5, -5.0)], st);
-    p.line_segment([v(2.5, -8.0), v(2.5, -5.0)], st);
-    p.line_segment([v(-5.5, -5.0), v(-4.5, 8.0)], st); // cuve
-    p.line_segment([v(5.5, -5.0), v(4.5, 8.0)], st);
+    // Le couvercle se soulève légèrement au survol.
+    let lid = -1.5 * h;
+    p.line_segment([v(-7.0, -5.0 + lid), v(7.0, -5.0 + lid)], st);
+    p.line_segment([v(-2.5, -8.0 + lid), v(2.5, -8.0 + lid)], st);
+    p.line_segment([v(-2.5, -8.0 + lid), v(-2.5, -5.0 + lid)], st);
+    p.line_segment([v(2.5, -8.0 + lid), v(2.5, -5.0 + lid)], st);
+    p.line_segment([v(-5.5, -3.0), v(-4.5, 8.0)], st);
+    p.line_segment([v(5.5, -3.0), v(4.5, 8.0)], st);
     p.line_segment([v(-4.5, 8.0), v(4.5, 8.0)], st);
-    p.line_segment([v(-1.8, -2.0), v(-1.5, 5.0)], st);
-    p.line_segment([v(1.8, -2.0), v(1.5, 5.0)], st);
+    p.line_segment([v(-1.8, -0.5), v(-1.5, 5.0)], st);
+    p.line_segment([v(1.8, -0.5), v(1.5, 5.0)], st);
     let label = label.to_string();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
-    resp.on_hover_text(label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .with_focus_ring()
+    resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring()
 }
 
-/// Pastille « Compte actif » (texte + couleur, pas la couleur seule).
-fn active_pill(ui: &mut egui::Ui) {
-    Frame::new()
-        .fill(Color32::from_rgb(20, 60, 40))
-        .stroke(Stroke::new(1.0_f32, GREEN))
-        .corner_radius(CornerRadius::same(18))
-        .inner_margin(Margin::symmetric(12, 6))
-        .show(ui, |ui| {
-            ui.label(RichText::new("Compte actif").color(Color32::from_rgb(187, 247, 208)).strong());
-        });
+fn plus_icon(p: &egui::Painter, c: Pos2, r: f32, angle: f32, color: Color32, width: f32) {
+    let rot = egui::emath::Rot2::from_angle(angle);
+    let a = rot * Vec2::new(r, 0.0);
+    let b = rot * Vec2::new(0.0, r);
+    p.line_segment([c - a, c + a], Stroke::new(width, color));
+    p.line_segment([c - b, c + b], Stroke::new(width, color));
 }
 
-fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
-    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
-    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+/// Punaise : penchée quand inactive, droite quand la fenêtre est épinglée.
+fn pin_icon(p: &egui::Painter, c: Pos2, color: Color32, on: f32) {
+    let rot = egui::emath::Rot2::from_angle((1.0 - on) * 0.6);
+    let pt = |x: f32, y: f32| c + rot * Vec2::new(x, y);
+    let st = Stroke::new(1.7_f32, color);
+    p.line_segment([pt(-4.0, -7.0), pt(4.0, -7.0)], st);
+    p.line_segment([pt(-2.5, -7.0), pt(-2.5, -1.0)], st);
+    p.line_segment([pt(2.5, -7.0), pt(2.5, -1.0)], st);
+    p.line_segment([pt(-6.0, 1.0), pt(6.0, 1.0)], st);
+    p.line_segment([pt(-2.5, -1.0), pt(-6.0, 1.0)], st);
+    p.line_segment([pt(2.5, -1.0), pt(6.0, 1.0)], st);
+    p.line_segment([pt(0.0, 1.0), pt(0.0, 8.0)], st);
+}
+
+fn shield_icon(p: &egui::Painter, c: Pos2, color: Color32) {
+    let pts = vec![
+        c + Vec2::new(0.0, -6.5),
+        c + Vec2::new(5.5, -4.5),
+        c + Vec2::new(5.0, 1.0),
+        c + Vec2::new(0.0, 6.5),
+        c + Vec2::new(-5.0, 1.0),
+        c + Vec2::new(-5.5, -4.5),
+    ];
+    p.add(egui::Shape::closed_line(pts, Stroke::new(1.5_f32, color)));
+}
+
+/// Mélange de deux couleurs (alpha compris).
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_premultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
 }

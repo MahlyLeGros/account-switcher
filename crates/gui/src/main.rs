@@ -98,13 +98,16 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Account Switcher")
-            .with_inner_size([860.0, 560.0])
-            .with_min_inner_size([640.0, 420.0])
+            .with_inner_size([920.0, 600.0])
+            .with_min_inner_size([620.0, 420.0])
+            // Barre de titre dessinée par l'appli (voir ui.rs).
+            .with_decorations(false)
             .with_icon(egui::IconData {
                 rgba: include_bytes!("../assets/icon64.rgba").to_vec(),
                 width: 64,
                 height: 64,
             }),
+        vsync: true,
         ..Default::default()
     };
     eframe::run_native(
