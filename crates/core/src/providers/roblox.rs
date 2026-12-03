@@ -165,8 +165,8 @@ mod imp {
     pub fn hold_singleton() -> bool {
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
         let mut ok = true;
-        for name in super::SINGLETON_NAMES {
-            if held.iter().any(|(n, _)| n == name) {
+        for &name in super::SINGLETON_NAMES.iter() {
+            if held.iter().any(|(n, _)| *n == name) {
                 continue;
             }
             match take(name) {
