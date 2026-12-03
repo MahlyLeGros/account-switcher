@@ -10,7 +10,7 @@ use eframe::egui::{
     self, emath::easing, emath::TSTransform, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Id,
     Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
 };
-use switcher_core::{all_providers, Store};
+use switcher_core::{all_providers, lang::t as tr, tf, Store};
 
 use crate::Action;
 
@@ -84,7 +84,7 @@ pub struct App {
     confirm_delete: Option<String>,
     status: Option<(bool, String)>,
     status_at: Instant,
-    busy: Option<(String, mpsc::Receiver<String>, Instant)>,
+    busy: Option<(String, mpsc::Receiver<(bool, String)>, Instant)>,
     logo: egui::TextureHandle,
     /// Fenêtre « toujours au premier plan ».
     pinned: bool,
@@ -100,6 +100,7 @@ impl App {
         install_fonts(ctx);
         apply_theme(ctx);
         if let Ok(s) = Store::open_default() {
+            s.load_language();
             switcher_core::log::line(format!(
                 "##### Démarrage AccountSwitcher {} — profils dans {}",
                 env!("CARGO_PKG_VERSION"),
@@ -187,7 +188,7 @@ impl App {
         let ids: Vec<String> = self.shown.iter().map(|&i| self.launchers[i].id.to_string()).collect();
         let r = Store::open_default().and_then(|s| s.set_enabled_launchers(&ids));
         if let Err(e) = r {
-            self.set_status(false, format!("Erreur : liste des launchers non enregistrée ({e})"));
+            self.set_status(false, tf!("Error: launcher list not saved ({e})", "Erreur : liste des launchers non enregistrée ({e})"));
         }
     }
 
@@ -211,7 +212,8 @@ impl App {
         if self.shown.is_empty() {
             self.picker = true;
         }
-        let msg = format!("{} retiré de la barre. Ses comptes restent sauvegardés.", self.launchers[i].name);
+        let lname = self.launchers[i].name;
+        let msg = tf!("{lname} removed from the bar. Its accounts stay saved.", "{lname} retiré de la barre. Ses comptes restent sauvegardés.");
         self.set_status(true, msg);
     }
 
@@ -239,12 +241,13 @@ impl App {
 
     fn poll(&mut self) {
         let Some((_, rx, _)) = &self.busy else { return };
-        let msg = match rx.try_recv() {
+        let (ok, msg) = match rx.try_recv() {
             Ok(m) => m,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => "Erreur : l'action s'est arrêtée sans résultat.".into(),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                (false, tr("Error: the action stopped without a result.", "Erreur : l'action s'est arrêtée sans résultat.").into())
+            }
         };
-        let ok = !msg.starts_with("Erreur");
         self.set_status(ok, msg);
         self.busy = None;
         self.refresh();
@@ -407,18 +410,20 @@ impl App {
                         p.circle_filled(c, 7.0, if is_active { ACCENT_STRONG } else { INPUT });
                         text_mid(&p, c, &n.to_string(), semi(9.5), Color32::WHITE);
                     }
-                    let label = format!("{} ({n} compte{})", v.name, if n > 1 { "s" } else { "" });
+                    let s_ = if n > 1 { "s" } else { "" };
+                    let vn = v.name;
+                    let label = tf!("{vn} ({n} account{s_})", "{vn} ({n} compte{s_})");
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_active, &label));
                     let resp = resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
                     if resp.clicked() && !is_active {
                         nav = Some(Nav::Select(i));
                     }
                     resp.context_menu(|ui| {
-                        if ui.add_enabled(!busy, egui::Button::new("Retirer de la barre")).clicked() {
+                        if ui.add_enabled(!busy, egui::Button::new(tr("Remove from the bar", "Retirer de la barre"))).clicked() {
                             nav = Some(Nav::Remove(i));
                             ui.close();
                         }
-                        ui.label(RichText::new("Les comptes restent sauvegardés.").size(12.0).color(DIM));
+                        ui.label(RichText::new(tr("Accounts stay saved.", "Les comptes restent sauvegardés.")).size(12.0).color(DIM));
                     });
                 }
                 {
@@ -430,7 +435,7 @@ impl App {
                     let lift = hover_t(ctx, resp.id.with("lift"), resp.hovered() || is_active);
                     // Le « + » tourne d'un quart de tour au survol.
                     plus_icon(&p, r.center(), 7.0, lift * std::f32::consts::FRAC_PI_2, mix(DIM, TEXT, lift), 2.0);
-                    let label = "Ajouter un launcher";
+                    let label = tr("Add a launcher", "Ajouter un launcher");
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
                     let resp = resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
                     if resp.clicked() && !is_active {
@@ -443,8 +448,21 @@ impl App {
                 let close_r = Rect::from_min_size(Pos2::new(bar.right() - 8.0 - wb.x, cy - wb.y / 2.0), wb);
                 let min_r = close_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
                 let pin_r = min_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
+                let lang_r = pin_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
 
-                let resp = window_button(ui, pin_r, "win-pin", if self.pinned { "Ne plus garder au premier plan" } else { "Garder au premier plan" }, false);
+                // Langue : EN / FR.
+                let fr = switcher_core::lang::fr();
+                let resp = window_button(ui, lang_r, "win-lang", if fr { "Switch to English" } else { "Passer en français" }, false);
+                let h = hover_t(ctx, resp.id, resp.hovered());
+                text_mid(&p, lang_r.center(), if fr { "FR" } else { "EN" }, semi(12.5), mix(DIM, TEXT, h));
+                if resp.clicked() {
+                    let r = Store::open_default().and_then(|s| s.set_language(!fr));
+                    if let Err(e) = r {
+                        self.set_status(false, e.to_string());
+                    }
+                }
+
+                let resp = window_button(ui, pin_r, "win-pin", if self.pinned { tr("Stop keeping on top", "Ne plus garder au premier plan") } else { tr("Keep on top", "Garder au premier plan") }, false);
                 let on = hover_t(ctx, Id::new("pin-on"), self.pinned);
                 let h = hover_t(ctx, resp.id, resp.hovered());
                 pin_icon(&p, pin_r.center(), mix(mix(DIM, TEXT, h), ACCENT_STRONG, on), on);
@@ -454,7 +472,7 @@ impl App {
                     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
                 }
 
-                let resp = window_button(ui, min_r, "win-min", "Réduire", false);
+                let resp = window_button(ui, min_r, "win-min", tr("Minimize", "Réduire"), false);
                 let h = hover_t(ctx, resp.id, resp.hovered());
                 let c = min_r.center();
                 p.line_segment([c + Vec2::new(-6.0, 0.0), c + Vec2::new(6.0, 0.0)], Stroke::new(1.8_f32, mix(DIM, TEXT, h)));
@@ -462,7 +480,7 @@ impl App {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 }
 
-                let resp = window_button(ui, close_r, "win-close", "Fermer", true);
+                let resp = window_button(ui, close_r, "win-close", tr("Close", "Fermer"), true);
                 let h = hover_t(ctx, resp.id, resp.hovered());
                 let c = close_r.center();
                 let st = Stroke::new(1.8_f32, mix(DIM, Color32::WHITE, h));
@@ -478,7 +496,7 @@ impl App {
                 let left = bar.center().x - w / 2.0;
                 // Ne pas chevaucher les onglets si la fenêtre est étroite.
                 let left = left.max(x + 12.0);
-                if left + w < pin_r.left() - 8.0 {
+                if left + w < lang_r.left() - 8.0 {
                     p.image(self.logo.id(), Rect::from_min_size(Pos2::new(left, cy - 11.0), Vec2::splat(22.0)), uv(), Color32::WHITE);
                     text_mid(&p, Pos2::new(left + 30.0 + galley.size().x / 2.0, cy), "AccountSwitcher", heavy(16.5), MUTED);
                 }
@@ -558,15 +576,15 @@ impl App {
                 ui.label(RichText::new(vname).font(heavy(21.0)).color(TEXT));
                 let n = profiles.len();
                 let sub = match n {
-                    0 => "Aucun compte sauvegardé".to_string(),
-                    1 => "1 compte sauvegardé".to_string(),
-                    _ => format!("{n} comptes sauvegardés"),
+                    0 => tr("No saved account", "Aucun compte sauvegardé").to_string(),
+                    1 => tr("1 saved account", "1 compte sauvegardé").to_string(),
+                    _ => tf!("{n} saved accounts", "{n} comptes sauvegardés"),
                 };
                 ui.label(RichText::new(sub).size(13.5).color(DIM));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(!busy && self.add == AddStep::Closed, |ui| {
-                    if button(ui, "+  Ajouter un compte", Kind::Primary).clicked() {
+                    if button(ui, tr("+  Add an account", "+  Ajouter un compte"), Kind::Primary).clicked() {
                         self.add = AddStep::Intro;
                         self.new_name.clear();
                         self.confirm_delete = None;
@@ -599,10 +617,10 @@ impl App {
                         ui.painter().rect(r, CornerRadius::same(14), SURFACE, Stroke::new(2.0_f32, BORDER), StrokeKind::Inside);
                         plus_icon(ui.painter(), r.center(), 10.0, 0.0, DIM, 2.4);
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Aucun compte sauvegardé").font(semi(17.0)).color(TEXT));
-                        ui.label(RichText::new(format!("Ajoute ton premier compte {vname} pour pouvoir basculer en un clic.")).color(DIM));
+                        ui.label(RichText::new(tr("No saved account", "Aucun compte sauvegardé")).font(semi(17.0)).color(TEXT));
+                        ui.label(RichText::new(tf!("Add your first {vname} account to switch in one click.", "Ajoute ton premier compte {vname} pour pouvoir basculer en un clic.")).color(DIM));
                         ui.add_space(10.0);
-                        if button(ui, "Ajouter un compte", Kind::Primary).clicked() {
+                        if button(ui, tr("Add an account", "Ajouter un compte"), Kind::Primary).clicked() {
                             self.add = AddStep::Intro;
                             self.new_name.clear();
                         }
@@ -643,17 +661,17 @@ impl App {
         let step = self.add;
         card(ui, Id::new("add-card"), true, |ui| {
             let (n, title) = match step {
-                AddStep::Name => (2, "Ajouter un compte : lui donner un nom"),
-                _ => (1, "Ajouter un compte"),
+                AddStep::Name => (2, tr("Add an account: give it a name", "Ajouter un compte : lui donner un nom")),
+                _ => (1, tr("Add an account", "Ajouter un compte")),
             };
             card_header(ui, title, |ui| {
                 // Indicateur d'étape façon contrôle segmenté.
-                segmented(ui, &["1. Connexion", "2. Nom"], n - 1);
+                segmented(ui, &[tr("1. Sign in", "1. Connexion"), tr("2. Name", "2. Nom")], n - 1);
             });
             match step {
                 AddStep::Intro => {
                     ui.label(
-                        RichText::new(format!("Le compte que tu veux ajouter est-il déjà connecté dans {vname} en ce moment ?"))
+                        RichText::new(tf!("Is the account you want to add signed in to {vname} right now?", "Le compte que tu veux ajouter est-il déjà connecté dans {vname} en ce moment ?"))
                             .font(semi(14.5))
                             .color(TEXT),
                     );
@@ -679,22 +697,24 @@ impl App {
                         let _ = id;
                         bevel(ui.painter(), r.response.rect.shrink(1.5), 7.5, Color32::from_white_alpha(18), Color32::from_black_alpha(80));
                     };
-                    let a_title = "Non, c'est un autre compte";
-                    let a_desc = format!(
+                    let a_title = tr("No, it's another account", "Non, c'est un autre compte");
+                    let a_desc = tf!(
+                        "{vname} will close and reopen on the sign-in screen. \
+                         The current account stays saved here, it is not deleted.",
                         "{vname} va se fermer puis se rouvrir sur l'écran de connexion. \
                          Le compte actuel reste sauvegardé ici, il n'est pas supprimé."
                     );
-                    let b_title = "Oui, il est déjà connecté";
-                    let b_desc = format!("Pas besoin de toucher à {vname} : tu passes directement au choix du nom.");
+                    let b_title = tr("Yes, it's already signed in", "Oui, il est déjà connecté");
+                    let b_desc = tf!("No need to touch {vname}: you go straight to naming it.", "Pas besoin de toucher à {vname} : tu passes directement au choix du nom.");
                     if cols == 2 {
                         ui.columns(2, |cs| {
-                            choice(&mut cs[0], "a", a_title, &a_desc, "Ouvrir l'écran de connexion", Kind::Primary, true);
-                            choice(&mut cs[1], "b", b_title, &b_desc, "Continuer", Kind::Ghost, false);
+                            choice(&mut cs[0], "a", a_title, &a_desc, tr("Open the sign-in screen", "Ouvrir l'écran de connexion"), Kind::Primary, true);
+                            choice(&mut cs[1], "b", b_title, &b_desc, tr("Continue", "Continuer"), Kind::Ghost, false);
                         });
                     } else {
-                        choice(ui, "a", a_title, &a_desc, "Ouvrir l'écran de connexion", Kind::Primary, true);
+                        choice(ui, "a", a_title, &a_desc, tr("Open the sign-in screen", "Ouvrir l'écran de connexion"), Kind::Primary, true);
                         ui.add_space(6.0);
-                        choice(ui, "b", b_title, &b_desc, "Continuer", Kind::Ghost, false);
+                        choice(ui, "b", b_title, &b_desc, tr("Continue", "Continuer"), Kind::Ghost, false);
                     }
                     match pick {
                         Some(true) => {
@@ -712,20 +732,25 @@ impl App {
                     }
                     ui.add_space(8.0);
                     row_right(ui, |ui| {
-                        if button(ui, "Annuler", Kind::Ghost).clicked() {
+                        if button(ui, tr("Cancel", "Annuler"), Kind::Ghost).clicked() {
                             self.add = AddStep::Closed;
                         }
                     });
                 }
                 AddStep::Name => {
                     let text = if self.login_opened {
-                        format!(
+                        tf!(
+                            "Sign in to the new account in the {vname} window that just opened. \
+                             Make sure to tick \"Remember me\", otherwise the save won't work.\n\
+                             Once signed in, come back here, pick a name and click \"Save\".",
                             "Connecte-toi au nouveau compte dans la fenêtre de {vname} qui vient de s'ouvrir. \
                              Coche bien « Rester connecté », sinon la sauvegarde ne marchera pas.\n\
                              Une fois connecté, reviens ici, choisis un nom et clique sur « Sauvegarder »."
                         )
                     } else {
-                        format!(
+                        tf!(
+                            "Pick a name for the account currently signed in to {vname}, \
+                             then click \"Save\". The name is only used to recognise it here.",
                             "Choisis un nom pour le compte connecté en ce moment dans {vname}, \
                              puis clique sur « Sauvegarder ». Ce nom sert seulement à le reconnaître ici."
                         )
@@ -735,7 +760,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut self.new_name)
-                                .hint_text("Nom du compte, ex. : Malesteak")
+                                .hint_text(tr("Account name, e.g. Malesteak", "Nom du compte, ex. : Malesteak"))
                                 .font(FontId::proportional(15.0))
                                 .desired_width(260.0)
                                 .margin(Margin::symmetric(12, 9)),
@@ -746,14 +771,14 @@ impl App {
                         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let name = self.new_name.trim().to_string();
                         let can = !name.is_empty();
-                        if ui.add_enabled_ui(can, |ui| button(ui, "Sauvegarder", Kind::Primary)).inner.clicked() || (enter && can) {
+                        if ui.add_enabled_ui(can, |ui| button(ui, tr("Save", "Sauvegarder"), Kind::Primary)).inner.clicked() || (enter && can) {
                             *action = Some(Action::Save(name));
                             self.add = AddStep::Closed;
                         }
-                        if button(ui, "Retour", Kind::Ghost).clicked() {
+                        if button(ui, tr("Back", "Retour"), Kind::Ghost).clicked() {
                             self.add = AddStep::Intro;
                         }
-                        if button(ui, "Annuler", Kind::Ghost).clicked() {
+                        if button(ui, tr("Cancel", "Annuler"), Kind::Ghost).clicked() {
                             self.add = AddStep::Closed;
                         }
                     });
@@ -771,9 +796,9 @@ impl App {
                 ui.add_space(2.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if active {
-                        pill(ui, "ACTIF", ACCENT_SOFT, Color32::WHITE);
+                        pill(ui, tr("ACTIVE", "ACTIF"), ACCENT_SOFT, Color32::WHITE);
                     } else {
-                        pill(ui, "SAUVEGARDÉ", ELEVATED, DIM);
+                        pill(ui, tr("SAVED", "SAUVEGARDÉ"), ELEVATED, DIM);
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add(egui::Label::new(RichText::new(name).font(semi(16.5)).color(TEXT)).truncate());
@@ -782,29 +807,29 @@ impl App {
             });
             divider(ui);
             let desc = if confirming {
-                "Effacer cette sauvegarde ? Le compte lui-même n'est pas touché.".to_string()
+                tr("Delete this save? The account itself is not affected.", "Effacer cette sauvegarde ? Le compte lui-même n'est pas touché.").to_string()
             } else if active {
-                format!("Connecté en ce moment sur {vname}.")
+                tf!("Signed in to {vname} right now.", "Connecté en ce moment sur {vname}.")
             } else {
-                format!("Prêt. Basculer redémarre {vname} sur ce compte.")
+                tf!("Ready. Switching restarts {vname} on this account.", "Prêt. Basculer redémarre {vname} sur ce compte.")
             };
             ui.add(egui::Label::new(RichText::new(desc).size(13.5).color(if confirming { DANGER } else { DIM })).truncate());
             ui.add_space(10.0);
             row_right(ui, |ui| {
                 if confirming {
-                    if button(ui, "Supprimer", Kind::Danger).clicked() {
+                    if button(ui, tr("Delete", "Supprimer"), Kind::Danger).clicked() {
                         *action = Some(Action::Delete(name.to_string()));
                     }
-                    if button(ui, "Garder", Kind::Ghost).clicked() {
+                    if button(ui, tr("Keep", "Garder"), Kind::Ghost).clicked() {
                         self.confirm_delete = None;
                     }
                 } else {
                     if active {
-                        ui.add_enabled_ui(false, |ui| button(ui, "Connecté", Kind::Primary));
-                    } else if button(ui, "Basculer", Kind::Primary).clicked() {
+                        ui.add_enabled_ui(false, |ui| button(ui, tr("Signed in", "Connecté"), Kind::Primary));
+                    } else if button(ui, tr("Switch", "Basculer"), Kind::Primary).clicked() {
                         *action = Some(Action::Switch(name.to_string()));
                     }
-                    if trash_button(ui, &format!("Supprimer « {name} »")).clicked() {
+                    if trash_button(ui, &tf!("Delete \"{name}\"", "Supprimer « {name} »")).clicked() {
                         self.confirm_delete = Some(name.to_string());
                     }
                 }
@@ -819,18 +844,21 @@ impl App {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                let title = if first { "Bienvenue !" } else { "Ajouter un launcher" };
+                let title = if first { tr("Welcome!", "Bienvenue !") } else { tr("Add a launcher", "Ajouter un launcher") };
                 ui.label(RichText::new(title).font(heavy(21.0)).color(TEXT));
                 let sub = if first {
-                    "Choisis le launcher dont tu veux gérer les comptes. Tu pourras en ajouter d'autres avec le + en haut."
+                    tr(
+                        "Pick the launcher whose accounts you want to manage. You can add more with the + at the top.",
+                        "Choisis le launcher dont tu veux gérer les comptes. Tu pourras en ajouter d'autres avec le + en haut.",
+                    )
                 } else {
-                    "Choisis un launcher à ajouter dans la barre du haut."
+                    tr("Pick a launcher to add to the top bar.", "Choisis un launcher à ajouter dans la barre du haut.")
                 };
                 ui.label(RichText::new(sub).size(13.5).color(DIM));
             });
             if !first {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, "Annuler", Kind::Ghost).clicked() {
+                    if button(ui, tr("Cancel", "Annuler"), Kind::Ghost).clicked() {
                         self.picker = false;
                     }
                 });
@@ -843,8 +871,8 @@ impl App {
         if available.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Tous les launchers sont déjà ajoutés").font(semi(17.0)).color(TEXT));
-                ui.label(RichText::new("D'autres launchers arriveront dans les prochaines versions.").color(DIM));
+                ui.label(RichText::new(tr("All launchers are already added", "Tous les launchers sont déjà ajoutés")).font(semi(17.0)).color(TEXT));
+                ui.label(RichText::new(tr("More launchers will come in future versions.", "D'autres launchers arriveront dans les prochaines versions.")).color(DIM));
             });
             return None;
         }
@@ -876,25 +904,28 @@ impl App {
                                         ui.label(RichText::new(v.name).font(semi(16.5)).color(TEXT));
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if v.installed {
-                                                pill(ui, "INSTALLÉ", ACCENT_SOFT, Color32::WHITE);
+                                                pill(ui, tr("INSTALLED", "INSTALLÉ"), ACCENT_SOFT, Color32::WHITE);
                                             } else {
-                                                pill(ui, "NON DÉTECTÉ", ELEVATED, DIM);
+                                                pill(ui, tr("NOT FOUND", "NON DÉTECTÉ"), ELEVATED, DIM);
                                             }
                                         });
                                     });
                                     divider(ui);
                                     let n = v.profiles.len();
                                     let info = if n > 0 {
-                                        format!("{n} compte{} déjà sauvegardé{}.", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" })
+                                        {
+                                        let s_ = if n > 1 { "s" } else { "" };
+                                        tf!("{n} account{s_} already saved.", "{n} compte{s_} déjà sauvegardé{s_}.")
+                                    }
                                     } else if v.installed {
-                                        "Détecté sur ce PC, prêt à l'emploi.".to_string()
+                                        tr("Found on this PC, ready to use.", "Détecté sur ce PC, prêt à l'emploi.").to_string()
                                     } else {
-                                        "Pas trouvé sur ce PC, tu peux quand même l'ajouter.".to_string()
+                                        tr("Not found on this PC, you can still add it.", "Pas trouvé sur ce PC, tu peux quand même l'ajouter.").to_string()
                                     };
                                     ui.label(RichText::new(info).size(13.5).color(DIM));
                                     ui.add_space(10.0);
                                     row_right(ui, |ui| {
-                                        if button(ui, "Ajouter", Kind::Primary).clicked() {
+                                        if button(ui, tr("Add", "Ajouter"), Kind::Primary).clicked() {
                                             chosen = Some(i);
                                         }
                                     });

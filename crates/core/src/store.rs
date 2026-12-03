@@ -117,6 +117,19 @@ impl Store {
         Ok(())
     }
 
+    /// Charge la langue enregistrée (anglais si rien n'est choisi).
+    pub fn load_language(&self) {
+        let fr = fs::read_to_string(self.root.join(LANG_FILE)).map(|t| t.trim() == "fr").unwrap_or(false);
+        crate::lang::set_french(fr);
+    }
+
+    /// Change et enregistre la langue de l'interface.
+    pub fn set_language(&self, french: bool) -> Result<()> {
+        crate::lang::set_french(french);
+        fs::write(self.root.join(LANG_FILE), if french { "fr\n" } else { "en\n" })?;
+        Ok(())
+    }
+
     fn profile_dir(&self, provider: &str, name: &str) -> PathBuf {
         self.root.join("profiles").join(provider).join(name)
     }
@@ -361,6 +374,7 @@ const FORMAT_VERSION: &str = "2";
 /// Profils des launchers `account_based` : nom du compte (chiffré).
 const ACCOUNT_KEY: &str = "account.txt";
 const LAUNCHERS_FILE: &str = "launchers.txt";
+const LANG_FILE: &str = "lang.txt";
 const ENC_EXT: &str = "dpapi";
 
 /// Emplacement d'un élément dans un profil : dossier `key`, fichier chiffré
