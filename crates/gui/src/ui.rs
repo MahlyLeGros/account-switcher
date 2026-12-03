@@ -128,6 +128,7 @@ impl App {
                         "steam" => Color32::from_rgb(102, 192, 244),
                         "battlenet" => Color32::from_rgb(20, 140, 255),
                         "ubisoft" => Color32::from_rgb(120, 100, 255),
+                        "roblox" => Color32::from_rgb(226, 35, 26),
                         _ => Color32::from_rgb(200, 200, 210),
                     },
                     profiles: Vec::new(),
