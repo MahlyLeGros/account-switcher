@@ -73,7 +73,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             frame::setup(cc);
             // Roblox : garde le verrou « une seule instance » pour permettre
-            // plusieurs fenêtres (bouton « Nouvelle fenêtre »).
+            // plusieurs fenêtres (bouton « Nouvelle session »).
             switcher_core::providers::roblox::hold_singleton();
             Ok(Box::new(App::new(&cc.egui_ctx)))
         }),
@@ -98,7 +98,7 @@ impl Action {
             Action::NewAccount => tf!("{launcher}: preparing a new account…", "{launcher} : préparation d'un nouveau compte…"),
             Action::Save(n) => tf!("Saving \"{n}\"…", "Sauvegarde de « {n} »…"),
             Action::Delete(n) => tf!("Deleting \"{n}\"…", "Suppression de « {n} »…"),
-            Action::RobloxWindow(n) => tf!("Opening a new Roblox window for \"{n}\"…", "Ouverture d'une nouvelle fenêtre Roblox pour « {n} »…"),
+            Action::RobloxWindow(n) => tf!("Opening a new Roblox session for \"{n}\"…", "Ouverture d'une nouvelle session Roblox pour « {n} »…"),
         }
     }
 
@@ -127,7 +127,7 @@ impl Action {
                 }
                 Action::RobloxWindow(n) => {
                     switcher_core::providers::roblox::open_extra_window(&store, &n)?;
-                    Ok(tf!("Roblox: new window opening for \"{n}\".", "Roblox : nouvelle fenêtre en cours d'ouverture pour « {n} »."))
+                    Ok(tf!("Roblox: new session opening for \"{n}\".", "Roblox : nouvelle session en cours d'ouverture pour « {n} »."))
                 }
             }
         })();
