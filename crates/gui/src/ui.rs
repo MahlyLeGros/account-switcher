@@ -1078,13 +1078,24 @@ impl App {
                                 ui.set_width(ui.available_width());
                                 ui.label(RichText::new(title).font(semi(14.5)).color(TEXT));
                                 ui.add_space(2.0);
-                                ui.label(RichText::new(desc).size(13.5).color(DIM));
+                                let d = ui.label(RichText::new(desc).size(13.5).color(DIM));
+                                // Même hauteur pour les deux choix : on complète le texte
+                                // le plus court pour aligner les boutons.
+                                let ctx = ui.ctx().clone();
+                                let mine = d.rect.height();
+                                ctx.data_mut(|m| m.insert_temp(Id::new(("choice-h", id)), mine));
+                                if cols == 2 {
+                                    let other_id = if id == "a" { "b" } else { "a" };
+                                    let other: f32 = ctx.data(|m| m.get_temp(Id::new(("choice-h", other_id)))).unwrap_or(mine);
+                                    if other > mine {
+                                        ui.add_space(other - mine);
+                                    }
+                                }
                                 ui.add_space(8.0);
                                 if button(ui, btn, kind).clicked() {
                                     pick = Some(value);
                                 }
                             });
-                        let _ = id;
                         bevel(ui.painter(), r.response.rect.shrink(1.5), 7.5, Color32::from_white_alpha(18), Color32::from_black_alpha(80));
                     };
                     let a_title = tr("No, it's another account", "Non, c'est un autre compte");
