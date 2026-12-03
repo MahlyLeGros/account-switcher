@@ -135,14 +135,16 @@ impl App {
                     profiles: Vec::new(),
                     current: None,
                     installed: src.is_some(),
-                    icon: src.and_then(|exe| {
-                        let rgba = crate::icon::exe_icon_rgba(&exe, 64)?;
-                        Some(ctx.load_texture(
-                            format!("icon-{}", p.id()),
-                            egui::ColorImage::from_rgba_unmultiplied([64, 64], &rgba),
-                            egui::TextureOptions::LINEAR,
-                        ))
-                    }),
+                    icon: src
+                        .and_then(|exe| crate::icon::exe_icon_rgba(&exe, 64))
+                        .or_else(|| builtin_logo(p.id()).map(<[u8]>::to_vec))
+                        .map(|rgba| {
+                            ctx.load_texture(
+                                format!("icon-{}", p.id()),
+                                egui::ColorImage::from_rgba_unmultiplied([64, 64], &rgba),
+                                egui::TextureOptions::LINEAR,
+                            )
+                        }),
                 }
             })
             .collect();
@@ -1248,6 +1250,19 @@ fn window_button(ui: &mut egui::Ui, r: Rect, id: &str, tip: &str, close: bool) -
 }
 
 /// Logo du launcher, ou son initiale sur une pastille de couleur.
+/// Logo intégré (64×64 RGBA) quand le launcher n'est pas installé.
+fn builtin_logo(id: &str) -> Option<&'static [u8]> {
+    Some(match id {
+        "epic" => include_bytes!("../assets/launchers/epic.rgba"),
+        "riot" => include_bytes!("../assets/launchers/riot.rgba"),
+        "steam" => include_bytes!("../assets/launchers/steam.rgba"),
+        "battlenet" => include_bytes!("../assets/launchers/battlenet.rgba"),
+        "ubisoft" => include_bytes!("../assets/launchers/ubisoft.rgba"),
+        "roblox" => include_bytes!("../assets/launchers/roblox.rgba"),
+        _ => return None,
+    })
+}
+
 fn launcher_icon(ui: &mut egui::Ui, name: &str, icon: Option<&egui::TextureHandle>, accent: Color32, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let p = ui.painter();
