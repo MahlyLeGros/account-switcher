@@ -43,7 +43,6 @@ mod win {
         unsafe {
             if msg == WM_NCHITTEST && IsZoomed(hwnd) == 0 {
                 let x = (lparam & 0xFFFF) as u16 as i16 as i32;
-                let y = ((lparam >> 16) & 0xFFFF) as u16 as i16 as i32;
                 let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 if GetWindowRect(hwnd, &mut r) != 0 {
                     // Bande de 6 px, adaptée à l'échelle d'affichage.
