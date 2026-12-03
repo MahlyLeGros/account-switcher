@@ -130,7 +130,8 @@ pub fn hold_singleton() -> bool {
 mod imp {
     use std::sync::Mutex;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
-    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 
     #[allow(dead_code)]
     struct Held(HANDLE);
@@ -149,10 +150,16 @@ mod imp {
             return false;
         }
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            // Roblox (déjà ouvert) le possède : on ne peut pas le prendre.
-            unsafe { CloseHandle(h) };
-            crate::log::line("roblox : verrou déjà pris par Roblox");
-            return false;
+            // Le verrou existe déjà (Roblox est ouvert). S'il n'a plus de
+            // propriétaire (ex. AccountSwitcher a été fermé puis rouvert
+            // pendant que Roblox tournait), on peut quand même le prendre.
+            let r = unsafe { WaitForSingleObject(h, 0) };
+            if r != WAIT_OBJECT_0 && r != WAIT_ABANDONED {
+                unsafe { CloseHandle(h) };
+                crate::log::line(format!("roblox : verrou déjà pris par Roblox ({r})"));
+                return false;
+            }
+            crate::log::line("roblox : verrou existant récupéré");
         }
         *held = Some(Held(h));
         crate::log::line("roblox : verrou multi-fenêtres pris");
@@ -174,8 +181,8 @@ pub fn open_extra_window(store: &crate::store::Store, name: &str) -> Result<(), 
     let running = !crate::process::which_running(&["RobloxPlayerBeta.exe"]).is_empty();
     if !hold_singleton() && running {
         return Err(crate::tf!(
-            "Roblox was opened before AccountSwitcher. Close Roblox once, open it again (AccountSwitcher stays open), then retry.",
-            "Roblox a été ouvert avant AccountSwitcher. Ferme Roblox une fois, rouvre-le (en laissant AccountSwitcher ouvert), puis réessaie."
+            "Roblox is holding its \"single window\" lock. Close every Roblox window once (keep AccountSwitcher open), then retry.",
+            "Roblox garde son verrou « une seule fenêtre ». Ferme toutes les fenêtres Roblox une fois (en laissant AccountSwitcher ouvert), puis réessaie."
         ));
     }
     let file = store.saved_file("roblox", name, "RobloxCookies.dat").map_err(|e| e.to_string())?;
