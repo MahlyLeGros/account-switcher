@@ -232,7 +232,20 @@ pub fn open_extra_window(store: &crate::store::Store, name: &str) -> Result<bool
     );
     // Ne pas écrire le ticket dans le log.
     log::line("  lancement de roblox-player (ticket masqué)");
-    crate::process::launch_quiet(&uri).map_err(|e| e.to_string())?;
+    // Lance directement RobloxPlayerBeta.exe avec l'URI (comme Bloxstrap),
+    // sans passer par l'installeur de Roblox : celui-ci plante quand le
+    // verrou « une seule fenêtre » est tenu par AccountSwitcher.
+    match exe() {
+        Some(p) => {
+            let mut c = std::process::Command::new(&p);
+            c.arg(&uri);
+            if let Some(dir) = p.parent() {
+                c.current_dir(dir);
+            }
+            c.spawn().map_err(|e| e.to_string())?;
+        }
+        None => crate::process::launch_quiet(&uri).map_err(|e| e.to_string())?,
+    }
     Ok(restarted)
 }
 
