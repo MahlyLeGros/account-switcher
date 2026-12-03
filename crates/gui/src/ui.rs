@@ -123,12 +123,16 @@ impl App {
         apply_theme(ctx);
         if let Ok(s) = Store::open_default() {
             s.load_language();
+            switcher_core::log::init(s.root(), s.diagnostic_log());
             switcher_core::log::line(format!(
                 "##### Démarrage AccountSwitcher {} — profils dans {}",
                 env!("CARGO_PKG_VERSION"),
                 s.root().display()
             ));
             std::thread::spawn(move || {
+                if !switcher_core::log::enabled() {
+                    return;
+                }
                 for p in all_providers() {
                     s.diagnose(p.as_ref());
                 }
@@ -804,7 +808,7 @@ impl App {
                 let w = ui.available_width();
                 ui.allocate_ui_with_layout(Vec2::new(w, 32.0), Layout::right_to_left(Align::Center), |ui| {
                     let fr = switcher_core::lang::fr();
-                    if let Some(k) = segmented(ui, &["English", "Français"], fr as usize) {
+                    if let Some(k) = segmented(ui, "lang", &["English", "Français"], fr as usize) {
                         if let Err(e) = Store::open_default().and_then(|s| s.set_language(k == 1)) {
                             self.set_status(false, e.to_string());
                         }
@@ -920,7 +924,7 @@ impl App {
                     let w = ui.available_width();
                     ui.allocate_ui_with_layout(Vec2::new(w, 40.0), Layout::right_to_left(Align::Center), |ui| {
                         let off_on = [tr("Off", "Non"), tr("On", "Oui")];
-                        if let Some(k) = segmented(ui, &off_on, self.keep as usize) {
+                        if let Some(k) = segmented(ui, "keep", &off_on, self.keep as usize) {
                             self.set_keep(k == 1);
                         }
                     });
@@ -968,6 +972,33 @@ impl App {
                 }
             });
         }
+        ui.add_space(12.0);
+        card(ui, Id::new("diag-card"), false, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(tr("Diagnostic log", "Journal de diagnostic")).font(semi(16.5)).color(TEXT));
+                    ui.label(
+                        RichText::new(tr(
+                            "Only to help fix a problem. Saved in %APPDATA%\\AccountSwitcher.",
+                            "Seulement pour aider à corriger un problème. Enregistré dans %APPDATA%\\AccountSwitcher.",
+                        ))
+                        .size(13.5)
+                        .color(DIM),
+                    );
+                });
+                let w = ui.available_width();
+                ui.allocate_ui_with_layout(Vec2::new(w, 40.0), Layout::right_to_left(Align::Center), |ui| {
+                    let off_on = [tr("Off", "Non"), tr("On", "Oui")];
+                    let on = switcher_core::log::enabled();
+                    if let Some(k) = segmented(ui, "diag", &off_on, on as usize) {
+                        if let Err(e) = Store::open_default().and_then(|s| s.set_diagnostic_log(k == 1)) {
+                            self.set_status(false, e.to_string());
+                        }
+                    }
+                });
+            });
+        });
     }
 
     // ---------- Page d'un launcher ----------
@@ -1077,7 +1108,7 @@ impl App {
             };
             card_header(ui, title, |ui| {
                 // Indicateur d'étape façon contrôle segmenté.
-                let _ = segmented(ui, &[tr("1. Sign in", "1. Connexion"), tr("2. Name", "2. Nom")], n - 1);
+                let _ = segmented(ui, "wizard", &[tr("1. Sign in", "1. Connexion"), tr("2. Name", "2. Nom")], n - 1);
             });
             match step {
                 AddStep::Intro => {
@@ -1578,7 +1609,7 @@ fn divider(ui: &mut egui::Ui) {
 }
 
 /// Contrôle segmenté en lecture seule (le segment actif est vert).
-fn segmented(ui: &mut egui::Ui, items: &[&str], active: usize) -> Option<usize> {
+fn segmented(ui: &mut egui::Ui, salt: &str, items: &[&str], active: usize) -> Option<usize> {
     let font = semi(13.0);
     let galleys: Vec<_> = items.iter().map(|s| ui.painter().layout_no_wrap(s.to_string(), font.clone(), TEXT)).collect();
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 22.0).collect();
@@ -1594,7 +1625,7 @@ fn segmented(ui: &mut egui::Ui, items: &[&str], active: usize) -> Option<usize> 
     }
     // Identifiant propre à chaque sélecteur : deux sélecteurs dans le même
     // conteneur partageaient sinon leur animation et leurs zones de clic.
-    let sid = ui.id().with(("segmented", items));
+    let sid = Id::new(("segmented", salt));
     let hx = tween(ui.ctx(), sid.with("seg"), seg[active].left(), 0.28);
     let hw = tween(ui.ctx(), sid.with("segw"), seg[active].width(), 0.28);
     p.rect_filled(Rect::from_min_size(Pos2::new(hx, seg[active].top()), Vec2::new(hw, seg[active].height())), CornerRadius::same(5), ACCENT_SOFT);

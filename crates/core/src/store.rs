@@ -438,6 +438,23 @@ impl Store {
 
     // ---------- « Rester déverrouillé jusqu'au redémarrage du PC » ----------
 
+    /// Journal de diagnostic activé (désactivé par défaut).
+    pub fn diagnostic_log(&self) -> bool {
+        fs::read_to_string(self.root.join(LOG_FILE)).map(|s| s.trim() == "1").unwrap_or(false)
+    }
+
+    pub fn set_diagnostic_log(&self, on: bool) -> Result<()> {
+        fs::write(self.root.join(LOG_FILE), if on { "1" } else { "0" })?;
+        log::set_enabled(on);
+        if on {
+            log::line(format!("##### Journal de diagnostic activé (AccountSwitcher {})", env!("CARGO_PKG_VERSION")));
+        } else {
+            let _ = fs::remove_file(self.root.join("log.txt"));
+            let _ = fs::remove_file(self.root.join("log.old.txt"));
+        }
+        Ok(())
+    }
+
     pub fn keep_unlocked(&self) -> bool {
         fs::read_to_string(self.root.join(KEEP_FILE)).map(|s| s.trim() == "1").unwrap_or(false)
     }
@@ -576,6 +593,7 @@ const LANG_FILE: &str = "lang.txt";
 const ENC_EXT: &str = "dpapi";
 const PASSWORD_FILE: &str = "password.json";
 const KEEP_FILE: &str = "keep_unlocked.txt";
+const LOG_FILE: &str = "diagnostic_log.txt";
 const SESSION_FILE: &str = "session.dpapi";
 const PASSWORD_CHECK: &[u8] = b"AccountSwitcher password check";
 
