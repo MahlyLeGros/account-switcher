@@ -118,7 +118,7 @@ fn exe() -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 #[cfg_attr(not(windows), allow(dead_code))]
-const SINGLETON_MUTEX: &str = "ROBLOX_singletonMutex";
+const SINGLETON_NAMES: [&str; 2] = ["ROBLOX_singletonEvent", "ROBLOX_singletonMutex"];
 
 /// Prend le verrou « une seule instance » de Roblox et le garde tant que
 /// l'appli est ouverte. Renvoie true si l'appli le possède.
@@ -136,34 +136,48 @@ mod imp {
     #[allow(dead_code)]
     struct Held(HANDLE);
     unsafe impl Send for Held {}
-    static HELD: Mutex<Option<Held>> = Mutex::new(None);
+    static HELD: Mutex<Vec<(&'static str, Held)>> = Mutex::new(Vec::new());
 
-    pub fn hold_singleton() -> bool {
-        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-        if held.is_some() {
-            return true;
-        }
-        let name: Vec<u16> = super::SINGLETON_MUTEX.encode_utf16().chain(Some(0)).collect();
-        let h = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+    /// Prend un mutex nommé et le garde. Pour `ROBLOX_singletonEvent`, Roblox
+    /// essaie de créer un « event » du même nom : s'il existe déjà un mutex
+    /// à ce nom, Roblox ne peut pas le créer et n'applique plus sa règle
+    /// « une seule fenêtre » (il ne ferme plus la fenêtre précédente).
+    fn take(name: &'static str) -> Option<HANDLE> {
+        let w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let h = unsafe { CreateMutexW(std::ptr::null(), 1, w.as_ptr()) };
         if h.is_null() {
-            crate::log::line("roblox : verrou impossible à créer");
-            return false;
+            // Ex. Roblox a déjà créé un event avec ce nom.
+            crate::log::line(format!("roblox : {name} déjà pris par Roblox (erreur {})", unsafe { GetLastError() }));
+            return None;
         }
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            // Le verrou existe déjà (Roblox est ouvert). S'il n'a plus de
-            // propriétaire (ex. AccountSwitcher a été fermé puis rouvert
-            // pendant que Roblox tournait), on peut quand même le prendre.
+            // Existe déjà : on le prend s'il n'a plus de propriétaire.
             let r = unsafe { WaitForSingleObject(h, 0) };
             if r != WAIT_OBJECT_0 && r != WAIT_ABANDONED {
                 unsafe { CloseHandle(h) };
-                crate::log::line(format!("roblox : verrou déjà pris par Roblox ({r})"));
-                return false;
+                crate::log::line(format!("roblox : {name} déjà pris par Roblox ({r})"));
+                return None;
             }
-            crate::log::line("roblox : verrou existant récupéré");
         }
-        *held = Some(Held(h));
-        crate::log::line("roblox : verrou multi-fenêtres pris");
-        true
+        Some(h)
+    }
+
+    pub fn hold_singleton() -> bool {
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ok = true;
+        for name in super::SINGLETON_NAMES {
+            if held.iter().any(|(n, _)| n == name) {
+                continue;
+            }
+            match take(name) {
+                Some(h) => {
+                    held.push((name, Held(h)));
+                    crate::log::line(format!("roblox : {name} pris"));
+                }
+                None => ok = false,
+            }
+        }
+        ok
     }
 }
 
