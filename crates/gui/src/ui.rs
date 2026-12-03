@@ -106,6 +106,8 @@ pub struct App {
     focus_pw: bool,
     /// « Mot de passe oublié » : confirmation d'effacement affichée.
     forgot: bool,
+    /// Paramètres : formulaire « définir un mot de passe » ouvert.
+    pw_setup: bool,
     last_input: Instant,
 }
 
@@ -189,6 +191,7 @@ impl App {
             pw_err: None,
             focus_pw: true,
             forgot: false,
+            pw_setup: false,
             last_input: now,
         };
         if let Ok(store) = Store::open_default() {
@@ -504,34 +507,22 @@ impl App {
                 let min_r = close_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
                 let pin_r = min_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
                 let lang_r = pin_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
-                let lock_r = lang_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
 
-                // Mot de passe : ouvre la page « Mot de passe ».
-                let tip = if self.has_pw { tr("Password and lock", "Mot de passe et verrouillage") } else { tr("Protect with a password", "Protéger par un mot de passe") };
-                let resp = window_button(ui, lock_r, "win-lock", tip, false);
+                // Paramètres (langue, mot de passe).
+                let lock_r = lang_r;
+                let resp = window_button(ui, lock_r, "win-settings", tr("Settings", "Paramètres"), false);
                 let h = hover_t(ctx, resp.id, resp.hovered() || self.security);
-                let on = hover_t(ctx, Id::new("lock-on"), self.has_pw);
-                lock_icon(&p, lock_r.center(), mix(mix(DIM, TEXT, h), ACCENT_STRONG, on), on);
+                let spin = tween(ctx, Id::new("cog-spin"), if self.security { 1.0 } else { 0.0 }, 0.35);
+                cog_icon(&p, lock_r.center(), mix(mix(DIM, TEXT, h), ACCENT_STRONG, spin), spin * std::f32::consts::FRAC_PI_4 + h * 0.3);
                 if resp.clicked() && !self.locked && !busy {
                     self.security = !self.security;
                     self.pw.clear();
                     self.pw2.clear();
                     self.pw_err = None;
                     self.focus_pw = true;
+                    self.pw_setup = false;
                     self.add = AddStep::Closed;
                     self.confirm_delete = None;
-                }
-
-                // Langue : EN / FR.
-                let fr = switcher_core::lang::fr();
-                let resp = window_button(ui, lang_r, "win-lang", if fr { "Switch to English" } else { "Passer en français" }, false);
-                let h = hover_t(ctx, resp.id, resp.hovered());
-                text_mid(&p, lang_r.center(), if fr { "FR" } else { "EN" }, semi(12.5), mix(DIM, TEXT, h));
-                if resp.clicked() {
-                    let r = Store::open_default().and_then(|s| s.set_language(!fr));
-                    if let Err(e) = r {
-                        self.set_status(false, e.to_string());
-                    }
                 }
 
                 let resp = window_button(ui, pin_r, "win-pin", if self.pinned { tr("Stop keeping on top", "Ne plus garder au premier plan") } else { tr("Keep on top", "Garder au premier plan") }, false);
@@ -749,13 +740,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(tr("Password", "Mot de passe")).font(heavy(21.0)).color(TEXT));
-                let sub = if self.has_pw {
-                    tr("Your saves are protected by your password.", "Tes sauvegardes sont protégées par ton mot de passe.")
-                } else {
-                    tr("Your saves are only protected by your Windows session.", "Tes sauvegardes sont seulement protégées par ta session Windows.")
-                };
-                ui.label(RichText::new(sub).size(13.5).color(DIM));
+                ui.label(RichText::new(tr("Settings", "Paramètres")).font(heavy(21.0)).color(TEXT));
+                ui.label(RichText::new(tr("Language and password.", "Langue et mot de passe.")).size(13.5).color(DIM));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, tr("Close", "Fermer"), Kind::Ghost).clicked() {
@@ -767,6 +753,38 @@ impl App {
             });
         });
         ui.add_space(14.0);
+        card(ui, Id::new("lang-card"), false, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Language", "Langue")).font(semi(16.5)).color(TEXT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let fr = switcher_core::lang::fr();
+                    if let Some(k) = segmented(ui, &["English", "Français"], fr as usize) {
+                        if let Err(e) = Store::open_default().and_then(|s| s.set_language(k == 1)) {
+                            self.set_status(false, e.to_string());
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_space(12.0);
+        if !self.has_pw && !self.pw_setup {
+            card(ui, Id::new("pw-off"), false, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new(tr("Password (optional)", "Mot de passe (optionnel)")).font(semi(16.5)).color(TEXT));
+                        ui.label(RichText::new(tr("Off: your saves are protected by your Windows session.", "Désactivé : tes sauvegardes sont protégées par ta session Windows.")).size(13.5).color(DIM));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, tr("Turn on", "Activer"), Kind::Primary).clicked() {
+                            self.pw_setup = true;
+                            self.focus_pw = true;
+                        }
+                    });
+                });
+            });
+            return;
+        }
         card(ui, Id::new("pw-card"), false, |ui| {
             let title = if self.has_pw { tr("Change the password", "Changer le mot de passe") } else { tr("Set a password", "Définir un mot de passe") };
             ui.label(RichText::new(title).font(semi(16.5)).color(TEXT));
@@ -793,6 +811,12 @@ impl App {
                 if ui.add_enabled_ui(!busy, |ui| button(ui, label, Kind::Primary)).inner.clicked() || (enter && !busy) {
                     go = true;
                 }
+                if !self.has_pw && button(ui, tr("Cancel", "Annuler"), Kind::Ghost).clicked() {
+                    self.pw_setup = false;
+                    self.pw.clear();
+                    self.pw2.clear();
+                    self.pw_err = None;
+                }
                 if let Some(e) = &self.pw_err {
                     ui.label(RichText::new(e).size(13.5).color(DANGER));
                 }
@@ -808,7 +832,7 @@ impl App {
                             let msg = if self.has_pw { tr("Password changed.", "Mot de passe changé.") } else { tr("Password set: your saves are now encrypted with it.", "Mot de passe défini : tes sauvegardes sont maintenant chiffrées avec.") };
                             self.set_status(true, msg.into());
                             self.has_pw = true;
-                            self.security = false;
+                            self.pw_setup = false;
                         }
                         Err(e) => self.set_status(false, tf!("Error: {e}", "Erreur : {e}")),
                     }
@@ -833,7 +857,7 @@ impl App {
                         match Store::open_default().and_then(|s| s.set_password(None)) {
                             Ok(()) => {
                                 self.has_pw = false;
-                                self.security = false;
+                                self.pw_setup = false;
                                 self.set_status(true, tr("Password removed.", "Mot de passe retiré.").into());
                             }
                             Err(e) => self.set_status(false, tf!("Error: {e}", "Erreur : {e}")),
@@ -951,7 +975,7 @@ impl App {
             };
             card_header(ui, title, |ui| {
                 // Indicateur d'étape façon contrôle segmenté.
-                segmented(ui, &[tr("1. Sign in", "1. Connexion"), tr("2. Name", "2. Nom")], n - 1);
+                let _ = segmented(ui, &[tr("1. Sign in", "1. Connexion"), tr("2. Name", "2. Nom")], n - 1);
             });
             match step {
                 AddStep::Intro => {
@@ -1441,7 +1465,7 @@ fn divider(ui: &mut egui::Ui) {
 }
 
 /// Contrôle segmenté en lecture seule (le segment actif est vert).
-fn segmented(ui: &mut egui::Ui, items: &[&str], active: usize) {
+fn segmented(ui: &mut egui::Ui, items: &[&str], active: usize) -> Option<usize> {
     let font = semi(13.0);
     let galleys: Vec<_> = items.iter().map(|s| ui.painter().layout_no_wrap(s.to_string(), font.clone(), TEXT)).collect();
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 22.0).collect();
@@ -1458,10 +1482,17 @@ fn segmented(ui: &mut egui::Ui, items: &[&str], active: usize) {
     let hx = tween(ui.ctx(), ui.id().with("seg"), seg[active].left(), 0.28);
     let hw = tween(ui.ctx(), ui.id().with("segw"), seg[active].width(), 0.28);
     p.rect_filled(Rect::from_min_size(Pos2::new(hx, seg[active].top()), Vec2::new(hw, seg[active].height())), CornerRadius::same(5), ACCENT_SOFT);
+    let mut clicked = None;
     for (k, (g, r)) in galleys.into_iter().zip(seg).enumerate() {
-        let c = if k == active { Color32::WHITE } else { DIM };
-        text_mid(p, r.center(), g.text(), font.clone(), c);
+        let resp = ui.interact(r, ui.id().with(("seg-click", k)), Sense::click());
+        let h = hover_t(ui.ctx(), resp.id, resp.hovered() && k != active);
+        let c = if k == active { Color32::WHITE } else { mix(DIM, TEXT, h) };
+        text_mid(ui.painter(), r.center(), g.text(), font.clone(), c);
+        if resp.clicked() && k != active {
+            clicked = Some(k);
+        }
     }
+    clicked
 }
 
 /// Petite étiquette en capitales (ACTIF, INSTALLÉ…).
@@ -1662,6 +1693,20 @@ fn plus_icon(p: &egui::Painter, c: Pos2, r: f32, angle: f32, color: Color32, wid
 }
 
 /// Punaise : penchée quand inactive, droite quand la fenêtre est épinglée.
+fn cog_icon(p: &egui::Painter, c: Pos2, color: Color32, rot: f32) {
+    let st = Stroke::new(1.7_f32, color);
+    let teeth = 8;
+    let mut pts = Vec::new();
+    for i in 0..teeth * 4 {
+        let a = rot + i as f32 / (teeth * 4) as f32 * std::f32::consts::TAU;
+        let r = if (i / 2) % 2 == 0 { 7.6 } else { 5.6 };
+        pts.push(c + Vec2::angled(a) * r);
+    }
+    p.add(egui::Shape::closed_line(pts, st));
+    p.circle_stroke(c, 2.4, st);
+}
+
+#[allow(dead_code)]
 fn lock_icon(p: &egui::Painter, c: Pos2, color: Color32, on: f32) {
     let st = Stroke::new(1.7_f32, color);
     let body = Rect::from_center_size(c + Vec2::new(0.0, 3.0), Vec2::new(13.0, 9.5));
