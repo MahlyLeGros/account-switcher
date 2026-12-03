@@ -565,6 +565,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let v = &self.launchers[sel];
         let (vname, vicon, vaccent) = (v.name, v.icon.clone(), v.accent);
+        let multi = v.id == "roblox";
         let profiles = v.profiles.clone();
 
         // En-tête : logo, nom, nombre de comptes, bouton d'ajout.
@@ -646,7 +647,7 @@ impl App {
                             ui.multiply_opacity(t);
                             ui.with_visual_transform(TSTransform::from_translation(Vec2::new(0.0, (1.0 - t) * 12.0)), |ui| {
                                 // Pas de notion de « compte actif » : tout compte se bascule toujours.
-                                self.account_card(ui, name, false, vname, action);
+                                self.account_card(ui, name, false, vname, multi, action);
                             });
                         }
                     });
@@ -788,7 +789,7 @@ impl App {
         });
     }
 
-    fn account_card(&mut self, ui: &mut egui::Ui, name: &str, active: bool, vname: &str, action: &mut Option<Action>) {
+    fn account_card(&mut self, ui: &mut egui::Ui, name: &str, active: bool, vname: &str, multi: bool, action: &mut Option<Action>) {
         let confirming = self.confirm_delete.as_deref() == Some(name);
         card(ui, Id::new(("acc", name)), active, |ui| {
             ui.horizontal(|ui| {
@@ -828,6 +829,15 @@ impl App {
                         ui.add_enabled_ui(false, |ui| button(ui, tr("Signed in", "Connecté"), Kind::Primary));
                     } else if button(ui, tr("Switch", "Basculer"), Kind::Primary).clicked() {
                         *action = Some(Action::Switch(name.to_string()));
+                    }
+                    if multi && button(ui, tr("New window", "Nouvelle fenêtre"), Kind::Ghost)
+                        .on_hover_text(tr(
+                            "Open another Roblox window with this account, without closing the current one.",
+                            "Ouvre une autre fenêtre Roblox avec ce compte, sans fermer celle déjà ouverte.",
+                        ))
+                        .clicked()
+                    {
+                        *action = Some(Action::RobloxWindow(name.to_string()));
                     }
                     if trash_button(ui, &tf!("Delete \"{name}\"", "Supprimer « {name} »")).clicked() {
                         self.confirm_delete = Some(name.to_string());

@@ -72,6 +72,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             frame::setup(cc);
+            // Roblox : garde le verrou « une seule instance » pour permettre
+            // plusieurs fenêtres (bouton « Nouvelle fenêtre »).
+            switcher_core::providers::roblox::hold_singleton();
             Ok(Box::new(App::new(&cc.egui_ctx)))
         }),
     )
@@ -84,6 +87,8 @@ pub(crate) enum Action {
     NewAccount,
     Save(String),
     Delete(String),
+    /// Roblox : nouvelle fenêtre avec ce compte, sans fermer l'actuelle.
+    RobloxWindow(String),
 }
 
 impl Action {
@@ -93,6 +98,7 @@ impl Action {
             Action::NewAccount => tf!("{launcher}: preparing a new account…", "{launcher} : préparation d'un nouveau compte…"),
             Action::Save(n) => tf!("Saving \"{n}\"…", "Sauvegarde de « {n} »…"),
             Action::Delete(n) => tf!("Deleting \"{n}\"…", "Suppression de « {n} »…"),
+            Action::RobloxWindow(n) => tf!("Opening a new Roblox window for \"{n}\"…", "Ouverture d'une nouvelle fenêtre Roblox pour « {n} »…"),
         }
     }
 
@@ -118,6 +124,10 @@ impl Action {
                 Action::Delete(n) => {
                     store.delete(provider.id(), &n).map_err(|e| e.to_string())?;
                     Ok(tf!("\"{n}\" deleted.", "« {n} » supprimé."))
+                }
+                Action::RobloxWindow(n) => {
+                    switcher_core::providers::roblox::open_extra_window(&store, &n)?;
+                    Ok(tf!("Roblox: new window opening for \"{n}\".", "Roblox : nouvelle fenêtre en cours d'ouverture pour « {n} »."))
                 }
             }
         })();

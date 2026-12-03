@@ -40,8 +40,17 @@ mod imp {
     }
 
     pub fn unprotect(data: &[u8]) -> io::Result<Vec<u8>> {
+        unprotect_with(data, ENTROPY)
+    }
+
+    /// Déchiffre une donnée DPAPI d'une autre appli (sans entropie).
+    pub fn unprotect_foreign(data: &[u8]) -> io::Result<Vec<u8>> {
+        unprotect_with(data, &[])
+    }
+
+    fn unprotect_with(data: &[u8], ent: &[u8]) -> io::Result<Vec<u8>> {
         let input = blob(data);
-        let entropy = blob(ENTROPY);
+        let entropy = blob(ent);
         let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
         let ok = unsafe {
             CryptUnprotectData(&input, std::ptr::null_mut(), &entropy, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
@@ -67,6 +76,9 @@ mod imp {
         let rest = data.strip_prefix(b"TEST").ok_or_else(|| io::Error::other("pas chiffré"))?;
         Ok(rest.iter().map(|b| b ^ 0x5a).collect())
     }
+    pub fn unprotect_foreign(data: &[u8]) -> io::Result<Vec<u8>> {
+        Ok(data.to_vec())
+    }
 }
 
 pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
@@ -76,4 +88,10 @@ pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
 
 pub fn unprotect(data: &[u8]) -> io::Result<Vec<u8>> {
     imp::unprotect(data)
+}
+
+/// Déchiffre une donnée protégée par une autre appli avec DPAPI (utilisateur
+/// actuel, sans entropie), comme les cookies de l'appli Roblox.
+pub fn unprotect_foreign(data: &[u8]) -> io::Result<Vec<u8>> {
+    imp::unprotect_foreign(data)
 }

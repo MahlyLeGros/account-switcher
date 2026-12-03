@@ -349,6 +349,23 @@ impl Store {
         Ok(())
     }
 
+    /// Contenu déchiffré d'un fichier de session sauvegardé (`key`) du profil.
+    pub fn saved_file(&self, provider: &str, name: &str, key: &str) -> Result<Vec<u8>> {
+        let dir = self.profile_dir(provider, name);
+        if !dir.exists() {
+            return Err(Error::ProfileNotFound { provider: provider.into(), name: name.into() });
+        }
+        let src = stored(&dir, key);
+        if !src.is_file() {
+            return Err(Error::OutdatedProfile(name.into()));
+        }
+        if src.extension().is_some_and(|x| x == ENC_EXT) {
+            Ok(crypto::unprotect(&fs::read(&src)?)?)
+        } else {
+            Ok(fs::read(&src)?)
+        }
+    }
+
     pub fn delete(&self, provider: &str, name: &str) -> Result<()> {
         validate_name(name)?;
         let dir = self.profile_dir(provider, name);

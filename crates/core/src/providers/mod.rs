@@ -4,7 +4,7 @@
 mod battlenet;
 mod epic;
 mod riot;
-mod roblox;
+pub mod roblox;
 mod steam;
 mod ubisoft;
 
