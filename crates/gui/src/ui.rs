@@ -830,7 +830,7 @@ impl App {
                     } else if button(ui, tr("Switch", "Basculer"), Kind::Primary).clicked() {
                         *action = Some(Action::Switch(name.to_string()));
                     }
-                    if multi && button(ui, tr("New session", "Nouvelle session"), Kind::Ghost)
+                    if multi && button(ui, tr("Open session", "Ouvrir une session"), Kind::Ghost)
                         .on_hover_text(tr(
                             "Open another Roblox session with this account, without closing the current one.",
                             "Ouvre une autre session Roblox avec ce compte, sans fermer celle déjà ouverte.",

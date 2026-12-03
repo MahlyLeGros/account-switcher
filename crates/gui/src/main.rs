@@ -73,7 +73,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             frame::setup(cc);
             // Roblox : garde le verrou « une seule instance » pour permettre
-            // plusieurs fenêtres (bouton « Nouvelle session »).
+            // plusieurs fenêtres (bouton « Ouvrir une session »).
             switcher_core::providers::roblox::hold_singleton();
             Ok(Box::new(App::new(&cc.egui_ctx)))
         }),
