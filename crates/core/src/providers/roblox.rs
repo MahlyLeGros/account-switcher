@@ -118,7 +118,7 @@ fn exe() -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 #[cfg_attr(not(windows), allow(dead_code))]
-const SINGLETON_NAMES: [&str; 2] = ["ROBLOX_singletonEvent", "ROBLOX_singletonMutex"];
+const SINGLETON_NAMES: [&str; 1] = ["ROBLOX_singletonEvent"];
 
 /// Prend le verrou « une seule instance » de Roblox et le garde tant que
 /// l'appli est ouverte. Renvoie true si l'appli le possède.
@@ -129,35 +129,26 @@ pub fn hold_singleton() -> bool {
 #[cfg(windows)]
 mod imp {
     use std::sync::Mutex;
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
-    use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
 
     #[allow(dead_code)]
     struct Held(HANDLE);
     unsafe impl Send for Held {}
     static HELD: Mutex<Vec<(&'static str, Held)>> = Mutex::new(Vec::new());
 
-    /// Prend un mutex nommé et le garde. Pour `ROBLOX_singletonEvent`, Roblox
-    /// essaie de créer un « event » du même nom : s'il existe déjà un mutex
-    /// à ce nom, Roblox ne peut pas le créer et n'applique plus sa règle
-    /// « une seule fenêtre » (il ne ferme plus la fenêtre précédente).
+    /// Comme MultiBloxy : crée (sans le posséder) un mutex nommé
+    /// `ROBLOX_singletonEvent` avant Roblox. Roblox veut créer un « event »
+    /// de ce nom pour n'avoir qu'une fenêtre ; comme le nom est déjà pris par
+    /// un mutex, il ne peut pas, et chaque nouvelle session s'ajoute aux
+    /// autres au lieu de les fermer.
     fn take(name: &'static str) -> Option<HANDLE> {
         let w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-        let h = unsafe { CreateMutexW(std::ptr::null(), 1, w.as_ptr()) };
+        let h = unsafe { CreateMutexW(std::ptr::null(), 0, w.as_ptr()) };
         if h.is_null() {
-            // Ex. Roblox a déjà créé un event avec ce nom.
+            // Roblox (déjà ouvert) a créé son event avec ce nom.
             crate::log::line(format!("roblox : {name} déjà pris par Roblox (erreur {})", unsafe { GetLastError() }));
             return None;
-        }
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            // Existe déjà : on le prend s'il n'a plus de propriétaire.
-            let r = unsafe { WaitForSingleObject(h, 0) };
-            if r != WAIT_OBJECT_0 && r != WAIT_ABANDONED {
-                unsafe { CloseHandle(h) };
-                crate::log::line(format!("roblox : {name} déjà pris par Roblox ({r})"));
-                return None;
-            }
         }
         Some(h)
     }
@@ -228,24 +219,13 @@ pub fn open_extra_window(store: &crate::store::Store, name: &str) -> Result<bool
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let tracker = now % 1_000_000_000_000;
     let uri = format!(
-        "roblox-player:1+launchmode:app+gameinfo:{ticket}+launchtime:{now}+browsertrackerid:{tracker}+robloxLocale:en_us+gameLocale:en_us+LaunchExp:InApp"
+        "roblox-player:1+launchmode:app+gameinfo:{ticket}+launchtime:{now}+browsertrackerid:{tracker}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp"
     );
     // Ne pas écrire le ticket dans le log.
     log::line("  lancement de roblox-player (ticket masqué)");
-    // Lance directement RobloxPlayerBeta.exe avec l'URI (comme Bloxstrap),
-    // sans passer par l'installeur de Roblox : celui-ci plante quand le
-    // verrou « une seule fenêtre » est tenu par AccountSwitcher.
-    match exe() {
-        Some(p) => {
-            let mut c = std::process::Command::new(&p);
-            c.arg(&uri);
-            if let Some(dir) = p.parent() {
-                c.current_dir(dir);
-            }
-            c.spawn().map_err(|e| e.to_string())?;
-        }
-        None => crate::process::launch_quiet(&uri).map_err(|e| e.to_string())?,
-    }
+    // Comme Roblox Account Manager : on ouvre l'URI roblox-player: via
+    // Windows, qui la passe au lanceur officiel de Roblox.
+    crate::process::launch_quiet(&uri).map_err(|e| e.to_string())?;
     Ok(restarted)
 }
 
