@@ -656,6 +656,12 @@ impl App {
     // ---------- Écran verrouillé ----------
     fn lock_view(&mut self, ui: &mut egui::Ui) {
         ui.add_space(10.0);
+        let scroll_top = ui.cursor().top();
+        let out = egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.lock_card(ui));
+        self.fit_bottom = Some(scroll_top + out.content_size.y);
+    }
+
+    fn lock_card(&mut self, ui: &mut egui::Ui) {
         card(ui, Id::new("lock-card"), false, |ui| {
             ui.horizontal(|ui| {
                 ui.image((self.logo.id(), Vec2::splat(36.0)));
@@ -723,7 +729,8 @@ impl App {
                 if let Some(e) = &self.pw_err {
                     ui.label(RichText::new(e).size(13.5).color(DANGER));
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let w = ui.available_width();
+                ui.allocate_ui_with_layout(Vec2::new(w, 20.0), Layout::right_to_left(Align::Center), |ui| {
                     if ui.add(egui::Label::new(RichText::new(tr("Forgot password?", "Mot de passe oublié ?")).size(13.0).color(DIM).underline()).sense(Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
@@ -753,10 +760,17 @@ impl App {
             });
         });
         ui.add_space(14.0);
+        let scroll_top = ui.cursor().top();
+        let out = egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.settings_cards(ui, busy));
+        self.fit_bottom = Some(scroll_top + out.content_size.y);
+    }
+
+    fn settings_cards(&mut self, ui: &mut egui::Ui, busy: bool) {
         card(ui, Id::new("lang-card"), false, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("Language", "Langue")).font(semi(16.5)).color(TEXT));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let w = ui.available_width();
+                ui.allocate_ui_with_layout(Vec2::new(w, 32.0), Layout::right_to_left(Align::Center), |ui| {
                     let fr = switcher_core::lang::fr();
                     if let Some(k) = segmented(ui, &["English", "Français"], fr as usize) {
                         if let Err(e) = Store::open_default().and_then(|s| s.set_language(k == 1)) {
@@ -775,7 +789,8 @@ impl App {
                         ui.label(RichText::new(tr("Password (optional)", "Mot de passe (optionnel)")).font(semi(16.5)).color(TEXT));
                         ui.label(RichText::new(tr("Off: your saves are protected by your Windows session.", "Désactivé : tes sauvegardes sont protégées par ta session Windows.")).size(13.5).color(DIM));
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let w = ui.available_width();
+                    ui.allocate_ui_with_layout(Vec2::new(w, 40.0), Layout::right_to_left(Align::Center), |ui| {
                         if button(ui, tr("Turn on", "Activer"), Kind::Primary).clicked() {
                             self.pw_setup = true;
                             self.focus_pw = true;
