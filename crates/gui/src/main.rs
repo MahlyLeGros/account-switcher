@@ -6,50 +6,6 @@ use eframe::egui;
 
 use switcher_core::{Provider, Store};
 
-/// Mise à jour locale : si `AccountSwitcher-update.exe` est posé à côté de
-/// l'exe, on le met à la place de `AccountSwitcher.exe` et on relance. Windows
-/// permet de renommer un exe en cours d'exécution, pas de l'écraser.
-/// Supprime aussi les anciennes versions numérotées (`AccountSwitcher-0.x.exe`).
-/// Retourne vrai si l'appli vient de se relancer et doit quitter.
-fn self_update() -> bool {
-    use switcher_core::log;
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let Some(dir) = exe.parent() else { return false };
-    let main = dir.join("AccountSwitcher.exe");
-    let update = dir.join("AccountSwitcher-update.exe");
-    let old = dir.join("AccountSwitcher.old.exe");
-    let _ = std::fs::remove_file(&old);
-
-    if update.exists() {
-        let r = (|| -> std::io::Result<()> {
-            if main.exists() {
-                std::fs::rename(&main, &old)?;
-            }
-            std::fs::rename(&update, &main)?;
-            std::process::Command::new(&main).spawn()?;
-            Ok(())
-        })();
-        log::line(format!("mise à jour : {r:?}"));
-        if r.is_ok() {
-            return true;
-        }
-    }
-
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let numbered = name.starts_with("AccountSwitcher-")
-                && name.ends_with(".exe")
-                && name != "AccountSwitcher-update.exe";
-            if numbered && e.path() != exe {
-                let r = std::fs::remove_file(e.path());
-                log::line(format!("ancienne version {name} supprimée : {r:?}"));
-            }
-        }
-    }
-    false
-}
-
 /// Mode « assistant admin » : `AccountSwitcher.exe --switch <launcher> <profil>`
 /// ou `--new-account <launcher>`, sans fenêtre. Code 0 = OK.
 fn helper_mode() -> Option<i32> {
@@ -91,9 +47,6 @@ fn run_action(store: &Store, provider: &dyn Provider, name: Option<&str>) -> Res
 fn main() -> eframe::Result {
     if let Some(code) = helper_mode() {
         std::process::exit(code);
-    }
-    if self_update() {
-        return Ok(());
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
