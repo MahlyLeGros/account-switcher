@@ -99,7 +99,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Account Switcher")
             .with_inner_size([920.0, 600.0])
-            .with_min_inner_size([620.0, 420.0])
+            .with_min_inner_size([620.0, 200.0])
             // Barre de titre dessinée par l'appli (voir ui.rs).
             .with_decorations(false)
             .with_icon(egui::IconData {

@@ -89,6 +89,8 @@ pub struct App {
     /// Page affichée et moment où elle l'a été (animation d'entrée).
     page: (bool, Option<usize>),
     page_at: Instant,
+    /// Bas du contenu de la page (pour ajuster la hauteur de la fenêtre).
+    fit_bottom: Option<f32>,
 }
 
 impl App {
@@ -157,6 +159,7 @@ impl App {
             pinned: false,
             page: (false, None),
             page_at: now,
+            fit_bottom: None,
         };
         if let Ok(store) = Store::open_default() {
             for id in store.enabled_launchers() {
@@ -279,12 +282,14 @@ impl eframe::App for App {
         if let Some(nav) = self.title_bar(ctx, busy) {
             self.navigate(nav);
         }
-        self.status_bar(ctx);
+        self.toast(ctx);
 
         // ---------- Contenu ----------
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BASE).inner_margin(Margin::symmetric(18, 16)))
             .show(ctx, |ui| {
+                let top = ui.max_rect().top();
+                self.fit_bottom = None;
                 // Entrée de page : fondu + léger glissement vers le haut.
                 let t = progress(ctx, self.page_at, 0.0, PAGE);
                 ui.multiply_opacity(t);
@@ -300,6 +305,8 @@ impl eframe::App for App {
                     };
                     self.launcher_view(ui, sel, busy, &mut action);
                 });
+                let bottom = self.fit_bottom.unwrap_or(ui.min_rect().bottom());
+                fit_window(ctx, bottom - top + 16.0 + 18.0 + 46.0);
             });
 
         if let Some(a) = action {
@@ -475,60 +482,59 @@ impl App {
         nav
     }
 
-    // ---------- Barre d'état ----------
-    fn status_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("status")
-            .exact_height(32.0)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(SURFACE).inner_margin(Margin::symmetric(14, 0)))
+    // ---------- Notification flottante (remplace la barre d'état) ----------
+    fn toast(&self, ctx: &egui::Context) {
+        // Pas de notification pour les actions quasi instantanées.
+        let busy = self.busy.as_ref().map(|(label, _, t)| (label.clone(), t.elapsed().as_secs_f32()));
+        if let Some((_, e)) = &busy {
+            if *e < 0.25 {
+                ctx.request_repaint_after(std::time::Duration::from_millis(260));
+            }
+        }
+        const SHOW: f32 = 4.0;
+        let (text, kind, alpha) = match (busy, &self.status) {
+            (Some((label, e)), _) if e >= 0.25 => (label, None, easing::cubic_out(((e - 0.25) / FAST).clamp(0.0, 1.0))),
+            (Some(_), _) => return,
+            (None, Some((ok, msg))) => {
+                let e = self.status_at.elapsed().as_secs_f32();
+                if e > SHOW {
+                    return;
+                }
+                let a = easing::cubic_out((e / 0.2).clamp(0.0, 1.0)) * easing::cubic_out(((SHOW - e) / 0.5).clamp(0.0, 1.0));
+                ctx.request_repaint();
+                (msg.clone(), Some(*ok), a)
+            }
+            (None, None) => return,
+        };
+        egui::Area::new(Id::new("toast"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -14.0 + (1.0 - alpha) * 10.0))
+            .interactable(false)
             .show(ctx, |ui| {
-                let r = ui.max_rect();
-                ui.painter().hline(r.x_range().expand(14.0), r.top(), Stroke::new(1.0_f32, BORDER_SUBTLE));
-                // Pas de roue qui clignote pour les actions quasi instantanées.
-                let show_busy = self.busy.as_ref().filter(|(_, _, t)| t.elapsed().as_millis() >= 250);
-                if let Some((_, _, t)) = &self.busy {
-                    if t.elapsed().as_millis() < 250 {
-                        ctx.request_repaint_after(std::time::Duration::from_millis(260));
-                    }
-                }
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    match (show_busy, &self.status) {
-                        (Some((label, _, t)), _) => {
-                            ui.multiply_opacity(progress(ctx, *t, 0.25, FAST));
-                            ui.add(egui::Spinner::new().size(14.0).color(ACCENT_STRONG));
-                            ui.label(RichText::new(label).size(13.5).color(TEXT));
-                        }
-                        (None, Some((ok, msg))) => {
-                            let t = progress(ctx, self.status_at, 0.0, 0.35);
-                            ui.multiply_opacity(t);
-                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                            let col = if *ok { ACCENT_STRONG } else { DANGER };
-                            // Petit « ping » à l'arrivée d'un nouveau message.
-                            ui.painter().circle_filled(rect.center(), 4.0 + 5.0 * t, col.gamma_multiply(0.35 * (1.0 - t)));
-                            ui.painter().circle_filled(rect.center(), 4.0, col);
-                            ui.add(egui::Label::new(RichText::new(msg).size(13.5).color(TEXT)).truncate());
-                        }
-                        (None, _) if self.busy.is_some() => {}
-                        (None, None) => {
-                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                            ui.painter().circle_filled(rect.center(), 4.0, ACCENT);
-                            ui.label(RichText::new("Prêt").size(13.5).color(MUTED));
-                        }
-                    }
-                });
-                // À droite : rappel « 100 % local » et version.
-                let p = ui.painter();
-                let right = r.right_center();
-                let ver = p.layout_no_wrap(format!("v{}", env!("CARGO_PKG_VERSION")), FontId::proportional(13.0), DIM);
-                let vx = right.x - ver.size().x;
-                let local = p.layout_no_wrap("100 % local".into(), FontId::proportional(13.0), DIM);
-                let lx = vx - 18.0 - local.size().x;
-                if lx - 20.0 > r.left() + 260.0 {
-                    shield_icon(p, Pos2::new(lx - 11.0, right.y), ACCENT);
-                    p.galley(Pos2::new(lx, right.y - local.size().y / 2.0), local, DIM);
-                    p.galley(Pos2::new(vx, right.y - ver.size().y / 2.0), ver, DIM);
-                }
+                ui.multiply_opacity(alpha);
+                let r = Frame::new()
+                    .fill(ELEVATED)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(14, 9))
+                    .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(150) })
+                    .show(ui, |ui| {
+                        ui.set_max_width(ctx.screen_rect().width() - 80.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 9.0;
+                            match kind {
+                                None => {
+                                    ui.add(egui::Spinner::new().size(14.0).color(ACCENT_STRONG));
+                                }
+                                Some(ok) => {
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                    ui.painter().circle_filled(rect.center(), 4.0, if ok { ACCENT_STRONG } else { DANGER });
+                                }
+                            }
+                            ui.add(egui::Label::new(RichText::new(text).size(13.5).color(TEXT)).wrap());
+                        });
+                    });
+                bevel(ui.painter(), r.response.rect.shrink(1.5), 7.5, Color32::from_white_alpha(30), Color32::from_black_alpha(90));
             });
     }
 
@@ -572,7 +578,8 @@ impl App {
         ui.add_space(14.0);
 
         ui.add_enabled_ui(!busy, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let scroll_top = ui.cursor().top();
+            let out = egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 // Assistant d'ajout (apparaît en fondu).
                 if self.add != AddStep::Closed {
                     let t = ctx.animate_bool_with_time_and_easing(Id::new(("add-open", self.add as u8)), true, 0.25, easing::cubic_out);
@@ -627,16 +634,8 @@ impl App {
                     });
                     ui.add_space(gap - ui.spacing().item_spacing.y);
                 }
-
-                if !profiles.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Astuce : ne clique jamais sur « Se déconnecter » dans le launcher, ça invalide le compte sauvegardé.")
-                            .size(12.5)
-                            .color(DIM),
-                    );
-                }
             });
+            self.fit_bottom = Some(scroll_top + out.content_size.y);
         });
     }
 
@@ -795,7 +794,8 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         let elapsed = self.page_at.elapsed().as_secs_f32();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let scroll_top = ui.cursor().top();
+        let out = egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             let gap = 12.0;
             let avail = ui.available_width();
             let cols = if avail >= 620.0 { 2 } else { 1 };
@@ -850,6 +850,7 @@ impl App {
                 ui.add_space(gap - ui.spacing().item_spacing.y);
             }
         });
+        self.fit_bottom = Some(scroll_top + out.content_size.y);
         chosen
     }
 }
@@ -896,6 +897,22 @@ fn tween(ctx: &egui::Context, id: Id, target: f32, dur: f32) -> f32 {
     v
 }
 
+/// Ajuste en douceur la hauteur de la fenêtre à son contenu (la largeur
+/// reste libre). Sans effet quand la fenêtre est agrandie.
+fn fit_window(ctx: &egui::Context, wanted: f32) {
+    let (maximized, monitor) = ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().monitor_size));
+    if maximized {
+        return;
+    }
+    let max = monitor.map_or(900.0, |m| m.y * 0.9);
+    let target = wanted.round().clamp(240.0, max);
+    let h = tween(ctx, Id::new("window-height"), target, 0.28).round();
+    let screen = ctx.screen_rect();
+    if (h - screen.height()).abs() >= 1.0 {
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(screen.width(), h)));
+    }
+}
+
 /// Poignées de redimensionnement sur les bords de la fenêtre sans bordure.
 #[cfg(not(windows))]
 fn resize_edges(ctx: &egui::Context) {
@@ -904,15 +921,11 @@ fn resize_edges(ctx: &egui::Context) {
     let r = ctx.screen_rect();
     let m = 5.0;
     let (l, rt, t, b) = (pos.x - r.left() < m, r.right() - pos.x < m, pos.y - r.top() < m, r.bottom() - pos.y < m);
-    let dir = match (l, rt, t, b) {
-        (true, _, true, _) => (D::NorthWest, C::ResizeNorthWest),
-        (_, true, true, _) => (D::NorthEast, C::ResizeNorthEast),
-        (true, _, _, true) => (D::SouthWest, C::ResizeSouthWest),
-        (_, true, _, true) => (D::SouthEast, C::ResizeSouthEast),
-        (true, ..) => (D::West, C::ResizeWest),
-        (_, true, ..) => (D::East, C::ResizeEast),
-        (_, _, true, _) => (D::North, C::ResizeNorth),
-        (_, _, _, true) => (D::South, C::ResizeSouth),
+    // La hauteur suit le contenu : seuls les bords gauche et droit se tirent.
+    let _ = (t, b);
+    let dir = match (l, rt) {
+        (true, _) => (D::West, C::ResizeWest),
+        (_, true) => (D::East, C::ResizeEast),
         _ => return,
     };
     ctx.set_cursor_icon(dir.1);
@@ -1262,18 +1275,6 @@ fn pin_icon(p: &egui::Painter, c: Pos2, color: Color32, on: f32) {
     p.line_segment([pt(-2.5, -1.0), pt(-6.0, 1.0)], st);
     p.line_segment([pt(2.5, -1.0), pt(6.0, 1.0)], st);
     p.line_segment([pt(0.0, 1.0), pt(0.0, 8.0)], st);
-}
-
-fn shield_icon(p: &egui::Painter, c: Pos2, color: Color32) {
-    let pts = vec![
-        c + Vec2::new(0.0, -6.5),
-        c + Vec2::new(5.5, -4.5),
-        c + Vec2::new(5.0, 1.0),
-        c + Vec2::new(0.0, 6.5),
-        c + Vec2::new(-5.0, 1.0),
-        c + Vec2::new(-5.5, -4.5),
-    ];
-    p.add(egui::Shape::closed_line(pts, Stroke::new(1.5_f32, color)));
 }
 
 /// Mélange de deux couleurs (alpha compris).

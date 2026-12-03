@@ -1,5 +1,5 @@
 //! Fenêtre sans bordure système sous Windows : coins arrondis natifs
-//! (Windows 11) et redimensionnement par les bords géré par Windows lui-même
+//! (Windows 11) et redimensionnement en largeur par les bords gauche/droit géré par Windows
 //! (`WM_NCHITTEST`), comme une fenêtre classique. Rien d'autre n'est touché.
 
 #[cfg(windows)]
@@ -21,8 +21,7 @@ mod win {
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsZoomed, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-        HTTOPRIGHT, WM_NCHITTEST,
+        GetWindowRect, IsZoomed, HTLEFT, HTRIGHT, WM_NCHITTEST,
     };
 
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
@@ -47,30 +46,14 @@ mod win {
                 let y = ((lparam >> 16) & 0xFFFF) as u16 as i16 as i32;
                 let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 if GetWindowRect(hwnd, &mut r) != 0 {
-                    // Bande de 6 px (12 px dans les coins), adaptée à l'échelle d'affichage.
+                    // Bande de 6 px, adaptée à l'échelle d'affichage.
                     let dpi = GetDpiForWindow(hwnd).max(96) as i32;
                     let m = 6 * dpi / 96;
-                    let c = 12 * dpi / 96;
-                    let (l, rt) = (x < r.left + m, x >= r.right - m);
-                    let (t, b) = (y < r.top + m, y >= r.bottom - m);
-                    let (lc, rc) = (x < r.left + c, x >= r.right - c);
-                    let (tc, bc) = (y < r.top + c, y >= r.bottom - c);
-                    let hit = if (t && lc) || (l && tc) {
-                        HTTOPLEFT
-                    } else if (t && rc) || (rt && tc) {
-                        HTTOPRIGHT
-                    } else if (b && lc) || (l && bc) {
-                        HTBOTTOMLEFT
-                    } else if (b && rc) || (rt && bc) {
-                        HTBOTTOMRIGHT
-                    } else if l {
+                    // La hauteur suit le contenu : seuls les bords gauche et droit se tirent.
+                    let hit = if x < r.left + m {
                         HTLEFT
-                    } else if rt {
+                    } else if x >= r.right - m {
                         HTRIGHT
-                    } else if t {
-                        HTTOP
-                    } else if b {
-                        HTBOTTOM
                     } else {
                         0
                     };
