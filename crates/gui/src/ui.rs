@@ -548,26 +548,21 @@ impl App {
         let v = &self.launchers[sel];
         let (vname, vicon, vaccent) = (v.name, v.icon.clone(), v.accent);
         let profiles = v.profiles.clone();
-        let current = v.current.clone();
 
-        // En-tête : logo, nom, compte actif, bouton d'ajout.
+        // En-tête : logo, nom, nombre de comptes, bouton d'ajout.
         ui.horizontal(|ui| {
             launcher_icon(ui, vname, vicon.as_ref(), vaccent, 36.0);
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new(vname).font(heavy(21.0)).color(TEXT));
-                match &current {
-                    Some(c) => {
-                        let mut job = egui::text::LayoutJob::default();
-                        job.append("Compte actif : ", 0.0, egui::TextFormat::simple(FontId::proportional(13.5), DIM));
-                        job.append(c, 0.0, egui::TextFormat::simple(semi(13.5), ACCENT_STRONG));
-                        ui.label(job);
-                    }
-                    None => {
-                        ui.label(RichText::new("Aucun compte actif connu").size(13.5).color(DIM));
-                    }
-                }
+                let n = profiles.len();
+                let sub = match n {
+                    0 => "Aucun compte sauvegardé".to_string(),
+                    1 => "1 compte sauvegardé".to_string(),
+                    _ => format!("{n} comptes sauvegardés"),
+                };
+                ui.label(RichText::new(sub).size(13.5).color(DIM));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(!busy && self.add == AddStep::Closed, |ui| {
@@ -632,7 +627,8 @@ impl App {
                             }
                             ui.multiply_opacity(t);
                             ui.with_visual_transform(TSTransform::from_translation(Vec2::new(0.0, (1.0 - t) * 12.0)), |ui| {
-                                self.account_card(ui, name, current.as_deref() == Some(name.as_str()), vname, action);
+                                // Pas de notion de « compte actif » : tout compte se bascule toujours.
+                                self.account_card(ui, name, false, vname, action);
                             });
                         }
                     });
