@@ -656,18 +656,7 @@ impl App {
     }
 
     fn password_field(ui: &mut egui::Ui, text: &mut String, hint: &str, focus: bool) -> egui::Response {
-        let r = ui.add(
-            egui::TextEdit::singleline(text)
-                .password(true)
-                .hint_text(hint)
-                .font(FontId::proportional(15.0))
-                .desired_width(260.0)
-                .margin(Margin::symmetric(12, 9)),
-        );
-        if focus {
-            r.request_focus();
-        }
-        r
+        pw_edit(ui, text, hint, focus, 260.0, 15.0, false)
     }
 
     // ---------- Écran verrouillé ----------
@@ -719,19 +708,8 @@ impl App {
             let mut submit = false;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                ui.add_space(((ui.available_width() - 300.0 - gap - bw) / 2.0).max(0.0));
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.pw)
-                        .password(true)
-                        .hint_text(tr("Password", "Mot de passe"))
-                        .font(FontId::proportional(16.0))
-                        .horizontal_align(Align::Center)
-                        .desired_width(300.0)
-                        .margin(Margin::symmetric(14, 9)),
-                );
-                if focus {
-                    edit.request_focus();
-                }
+                ui.add_space(((ui.available_width() - 348.0 - gap - bw) / 2.0).max(0.0));
+                let edit = pw_edit(ui, &mut self.pw, tr("Password", "Mot de passe"), focus, 300.0, 16.0, true);
                 submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if button(ui, label, Kind::Primary).clicked() {
                     submit = true;
@@ -1785,6 +1763,57 @@ fn plus_icon(p: &egui::Painter, c: Pos2, r: f32, angle: f32, color: Color32, wid
 }
 
 /// Punaise : penchée quand inactive, droite quand la fenêtre est épinglée.
+/// Champ mot de passe avec un œil cliquable pour afficher / masquer.
+fn pw_edit(ui: &mut egui::Ui, text: &mut String, hint: &str, focus: bool, width: f32, size: f32, center: bool) -> egui::Response {
+    let id = ui.id().with(("pw-eye", hint));
+    let shown: bool = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(false);
+    let mut edit = egui::TextEdit::singleline(text)
+        .id(id.with("edit"))
+        .password(!shown)
+        .hint_text(hint)
+        .font(FontId::proportional(size))
+        .desired_width(width)
+        .margin(Margin { left: 12, right: 36, top: 9, bottom: 9 });
+    if center {
+        edit = edit.horizontal_align(Align::Center);
+    }
+    let r = ui.add(edit);
+    if focus {
+        r.request_focus();
+    }
+    let eye_r = Rect::from_center_size(Pos2::new(r.rect.right() - 19.0, r.rect.center().y), Vec2::splat(26.0));
+    let tip = if shown { tr("Hide the password", "Masquer le mot de passe") } else { tr("Show the password", "Afficher le mot de passe") };
+    let eye = ui.interact(eye_r, id.with("btn"), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = hover_t(ui.ctx(), eye.id, eye.hovered());
+    eye_icon(ui.painter(), eye_r.center(), mix(DIM, TEXT, h.max(if shown { 0.6 } else { 0.0 })), shown);
+    if eye.clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(id, !shown));
+        // Garde le curseur dans le champ.
+        r.request_focus();
+    }
+    r
+}
+
+fn eye_icon(p: &egui::Painter, c: Pos2, color: Color32, open: bool) {
+    let st = Stroke::new(1.6_f32, color);
+    let pts = |sign: f32| -> Vec<Pos2> {
+        (0..=16)
+            .map(|i| {
+                let t = i as f32 / 16.0;
+                let x = -8.0 + 16.0 * t;
+                let y = sign * 5.0 * (std::f32::consts::PI * t).sin();
+                c + Vec2::new(x, y)
+            })
+            .collect()
+    };
+    p.add(egui::Shape::line(pts(-1.0), st));
+    p.add(egui::Shape::line(pts(1.0), st));
+    p.circle_stroke(c, 2.3, st);
+    if !open {
+        p.line_segment([c + Vec2::new(-7.0, -6.0), c + Vec2::new(7.0, 6.0)], Stroke::new(1.8_f32, color));
+    }
+}
+
 fn cog_icon(p: &egui::Painter, c: Pos2, color: Color32, rot: f32) {
     let st = Stroke::new(1.7_f32, color);
     let teeth = 8;
