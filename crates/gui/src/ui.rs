@@ -314,6 +314,8 @@ impl eframe::App for App {
                 Stroke::new(1.0_f32, BORDER),
                 StrokeKind::Inside,
             );
+            // Sous Windows, les bords sont gérés nativement (voir frame.rs).
+            #[cfg(not(windows))]
             resize_edges(ctx);
         }
     }
@@ -366,6 +368,7 @@ impl App {
                     let hx = tween(ctx, Id::new("tab-x"), rects[a].left(), 0.28);
                     let r = Rect::from_min_size(Pos2::new(hx, rects[a].top()), tab);
                     p.rect_filled(r, CornerRadius::same(7), ACCENT_SOFT);
+                    bevel(&p, r.shrink(1.0), 6.0, Color32::from_white_alpha(42), Color32::from_black_alpha(70));
                 }
                 for (k, &i) in self.shown.iter().enumerate() {
                     let v = &self.launchers[i];
@@ -894,6 +897,7 @@ fn tween(ctx: &egui::Context, id: Id, target: f32, dur: f32) -> f32 {
 }
 
 /// Poignées de redimensionnement sur les bords de la fenêtre sans bordure.
+#[cfg(not(windows))]
 fn resize_edges(ctx: &egui::Context) {
     use egui::{CursorIcon as C, ResizeDirection as D};
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
@@ -1003,10 +1007,19 @@ fn card<R>(ui: &mut egui::Ui, id: Id, highlight: bool, add: impl FnOnce(&mut egu
         .stroke(Stroke::new(2.0_f32, stroke))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(16, 14))
+        .shadow(egui::epaint::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(110) })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
         });
+    // Biseau : arête claire en haut, ombre interne en bas.
+    bevel(
+        ui.painter(),
+        resp.response.rect.shrink(2.5),
+        9.5,
+        Color32::from_white_alpha((34.0 + 18.0 * h) as u8),
+        Color32::from_black_alpha(140),
+    );
     ctx.data_mut(|d| d.insert_temp(id, resp.response.rect));
     resp.inner
 }
@@ -1062,6 +1075,7 @@ fn pill(ui: &mut egui::Ui, text: &str, fill: Color32, color: Color32) {
     let g = ui.painter().layout_no_wrap(text.to_string(), semi(11.5), color);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 20.0, 24.0), Sense::hover());
     ui.painter().rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0_f32, BORDER.gamma_multiply(0.6)), StrokeKind::Inside);
+    bevel(ui.painter(), rect.shrink(1.5), 4.5, Color32::from_white_alpha(30), Color32::from_black_alpha(60));
     ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
 }
 
@@ -1098,6 +1112,13 @@ fn button(ui: &mut egui::Ui, text: &str, kind: Kind) -> egui::Response {
     };
     let p = ui.painter();
     p.rect(r, CornerRadius::same(7), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    if enabled && kind != Kind::Ghost {
+        // Biseau qui s'inverse quand le bouton est enfoncé.
+        let (light, dark) = (Color32::from_white_alpha(70), Color32::from_black_alpha(100));
+        bevel(p, r.shrink(1.5), 5.5, mix(light, dark, down), mix(dark, light, down));
+    } else if enabled {
+        bevel(p, r.shrink(1.5), 5.5, Color32::from_white_alpha((22.0 + 20.0 * h) as u8), Color32::from_black_alpha(80));
+    }
     p.galley(r.center() - g.size() / 2.0, g, txt);
     let label = text.to_string();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label));
@@ -1139,6 +1160,7 @@ fn avatar(ui: &mut egui::Ui, name: &str, active: bool) {
     let color: Color32 = egui::ecolor::Hsva::new(hue as f32 / 360.0, 0.45, 0.55, 1.0).into();
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(8), color);
+    bevel(p, rect.shrink(0.5), 7.5, Color32::from_white_alpha(70), Color32::from_black_alpha(80));
     if active {
         p.rect_stroke(rect.expand(2.5), CornerRadius::same(10), Stroke::new(2.0_f32, ACCENT_STRONG), StrokeKind::Inside);
     }
@@ -1194,6 +1216,30 @@ fn trash_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let label = label.to_string();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
     resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring()
+}
+
+/// Effet de biseau sur un rectangle arrondi : liseré clair sur le haut
+/// (coins compris), liseré sombre sur le bas.
+fn bevel(p: &egui::Painter, rect: Rect, radius: f32, light: Color32, dark: Color32) {
+    use std::f32::consts::PI;
+    let r = radius.min(rect.height() / 2.0).max(0.0);
+    let ext = (rect.height() * 0.3).min(12.0);
+    let arc = |c: Pos2, a0: f32, a1: f32, out: &mut Vec<Pos2>| {
+        for i in 0..=8 {
+            let a = a0 + (a1 - a0) * i as f32 / 8.0;
+            out.push(c + Vec2::angled(a) * r);
+        }
+    };
+    let mut top = vec![Pos2::new(rect.left(), rect.top() + r + ext)];
+    arc(Pos2::new(rect.left() + r, rect.top() + r), PI, 1.5 * PI, &mut top);
+    arc(Pos2::new(rect.right() - r, rect.top() + r), 1.5 * PI, 2.0 * PI, &mut top);
+    top.push(Pos2::new(rect.right(), rect.top() + r + ext));
+    p.add(egui::Shape::line(top, Stroke::new(1.0_f32, light)));
+    let mut bottom = vec![Pos2::new(rect.right(), rect.bottom() - r - ext)];
+    arc(Pos2::new(rect.right() - r, rect.bottom() - r), 0.0, 0.5 * PI, &mut bottom);
+    arc(Pos2::new(rect.left() + r, rect.bottom() - r), 0.5 * PI, PI, &mut bottom);
+    bottom.push(Pos2::new(rect.left(), rect.bottom() - r - ext));
+    p.add(egui::Shape::line(bottom, Stroke::new(1.0_f32, dark)));
 }
 
 fn plus_icon(p: &egui::Painter, c: Pos2, r: f32, angle: f32, color: Color32, width: f32) {

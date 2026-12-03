@@ -113,7 +113,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Account Switcher",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+        Box::new(|cc| {
+            frame::setup(cc);
+            Ok(Box::new(App::new(&cc.egui_ctx)))
+        }),
     )
 }
 
@@ -165,6 +168,7 @@ impl Action {
     }
 }
 
+mod frame;
 mod icon;
 mod ui;
 use ui::App;
