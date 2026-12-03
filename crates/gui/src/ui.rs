@@ -419,85 +419,88 @@ impl App {
                     mix(ACCENT, ACCENT_STRONG, pulse),
                 );
 
-                // Onglets : un par launcher, puis « + ».
-                let tab = Vec2::new(42.0, 34.0);
                 let cy = bar.center().y - 1.0;
                 let mut x = bar.left() + 10.0;
-                let mut rects = Vec::new();
-                for _ in 0..=self.shown.len() {
-                    rects.push(Rect::from_min_size(Pos2::new(x, cy - tab.y / 2.0), tab));
-                    x += tab.x + 4.0;
-                }
-                let active = if self.locked || self.security {
-                    None
-                } else if self.picker {
-                    Some(self.shown.len())
-                } else {
-                    self.selected.and_then(|s| self.shown.iter().position(|&i| i == s))
-                };
-                // Pastille de l'onglet actif : glisse d'un onglet à l'autre.
-                if let Some(a) = active {
-                    let hx = tween(ctx, Id::new("tab-x"), rects[a].left(), 0.28);
-                    let r = Rect::from_min_size(Pos2::new(hx, rects[a].top()), tab);
-                    p.rect_filled(r, CornerRadius::same(7), ACCENT_SOFT);
-                    bevel(&p, r.shrink(1.0), 6.0, Color32::from_white_alpha(42), Color32::from_black_alpha(70));
-                }
-                for (k, &i) in self.shown.iter().enumerate() {
-                    let v = &self.launchers[i];
-                    let r = rects[k];
-                    let resp = ui.interact(r, Id::new(("tab", v.id)), Sense::click());
-                    let is_active = active == Some(k);
-                    let h = hover_t(ctx, resp.id, resp.hovered() && !is_active);
-                    p.rect_filled(r, CornerRadius::same(7), ELEVATED.gamma_multiply(h));
-                    let lift = hover_t(ctx, resp.id.with("lift"), resp.hovered() || is_active);
-                    let ir = Rect::from_center_size(r.center(), Vec2::splat(22.0 + 2.0 * lift));
-                    match &v.icon {
-                        Some(tex) => {
-                            let tint = mix(Color32::from_gray(150), Color32::WHITE, lift);
-                            p.image(tex.id(), ir, uv(), tint);
-                        }
-                        None => {
-                            p.circle_filled(ir.center(), ir.width() / 2.0, v.accent.gamma_multiply(0.6 + 0.4 * lift));
-                            let initial = v.name.chars().next().unwrap_or('?').to_string();
-                            text_mid(&p, ir.center(), &initial, semi(12.0), Color32::BLACK);
-                        }
+                // Écran verrouillé : seulement « réduire » et « fermer ».
+                if !self.locked {
+                    // Onglets : un par launcher, puis « + ».
+                    let tab = Vec2::new(42.0, 34.0);
+                    let mut rects = Vec::new();
+                    for _ in 0..=self.shown.len() {
+                        rects.push(Rect::from_min_size(Pos2::new(x, cy - tab.y / 2.0), tab));
+                        x += tab.x + 4.0;
                     }
-                    let n = v.profiles.len();
-                    if n > 0 {
-                        let c = r.right_top() + Vec2::new(-6.0, 7.0);
-                        p.circle_filled(c, 7.0, if is_active { ACCENT_STRONG } else { INPUT });
-                        text_mid(&p, c, &n.to_string(), semi(9.5), Color32::WHITE);
+                    let active = if self.locked || self.security {
+                        None
+                    } else if self.picker {
+                        Some(self.shown.len())
+                    } else {
+                        self.selected.and_then(|s| self.shown.iter().position(|&i| i == s))
+                    };
+                    // Pastille de l'onglet actif : glisse d'un onglet à l'autre.
+                    if let Some(a) = active {
+                        let hx = tween(ctx, Id::new("tab-x"), rects[a].left(), 0.28);
+                        let r = Rect::from_min_size(Pos2::new(hx, rects[a].top()), tab);
+                        p.rect_filled(r, CornerRadius::same(7), ACCENT_SOFT);
+                        bevel(&p, r.shrink(1.0), 6.0, Color32::from_white_alpha(42), Color32::from_black_alpha(70));
                     }
-                    let s_ = if n > 1 { "s" } else { "" };
-                    let vn = v.name;
-                    let label = tf!("{vn} ({n} account{s_})", "{vn} ({n} compte{s_})");
-                    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_active, &label));
-                    let resp = resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
-                    if resp.clicked() && !is_active {
-                        nav = Some(Nav::Select(i));
-                    }
-                    resp.context_menu(|ui| {
-                        if ui.add_enabled(!busy, egui::Button::new(tr("Remove from the bar", "Retirer de la barre"))).clicked() {
-                            nav = Some(Nav::Remove(i));
-                            ui.close();
+                    for (k, &i) in self.shown.iter().enumerate() {
+                        let v = &self.launchers[i];
+                        let r = rects[k];
+                        let resp = ui.interact(r, Id::new(("tab", v.id)), Sense::click());
+                        let is_active = active == Some(k);
+                        let h = hover_t(ctx, resp.id, resp.hovered() && !is_active);
+                        p.rect_filled(r, CornerRadius::same(7), ELEVATED.gamma_multiply(h));
+                        let lift = hover_t(ctx, resp.id.with("lift"), resp.hovered() || is_active);
+                        let ir = Rect::from_center_size(r.center(), Vec2::splat(22.0 + 2.0 * lift));
+                        match &v.icon {
+                            Some(tex) => {
+                                let tint = mix(Color32::from_gray(150), Color32::WHITE, lift);
+                                p.image(tex.id(), ir, uv(), tint);
+                            }
+                            None => {
+                                p.circle_filled(ir.center(), ir.width() / 2.0, v.accent.gamma_multiply(0.6 + 0.4 * lift));
+                                let initial = v.name.chars().next().unwrap_or('?').to_string();
+                                text_mid(&p, ir.center(), &initial, semi(12.0), Color32::BLACK);
+                            }
                         }
-                        ui.label(RichText::new(tr("Accounts stay saved.", "Les comptes restent sauvegardés.")).size(12.0).color(DIM));
-                    });
-                }
-                {
-                    let r = rects[self.shown.len()];
-                    let resp = ui.interact(r, Id::new("tab-add"), Sense::click());
-                    let is_active = self.picker && active.is_some();
-                    let h = hover_t(ctx, resp.id, resp.hovered() && !is_active);
-                    p.rect_filled(r, CornerRadius::same(7), ELEVATED.gamma_multiply(h));
-                    let lift = hover_t(ctx, resp.id.with("lift"), resp.hovered() || is_active);
-                    // Le « + » tourne d'un quart de tour au survol.
-                    plus_icon(&p, r.center(), 7.0, lift * std::f32::consts::FRAC_PI_2, mix(DIM, TEXT, lift), 2.0);
-                    let label = tr("Add a launcher", "Ajouter un launcher");
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-                    let resp = resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
-                    if resp.clicked() && !is_active {
-                        nav = Some(Nav::Picker);
+                        let n = v.profiles.len();
+                        if n > 0 {
+                            let c = r.right_top() + Vec2::new(-6.0, 7.0);
+                            p.circle_filled(c, 7.0, if is_active { ACCENT_STRONG } else { INPUT });
+                            text_mid(&p, c, &n.to_string(), semi(9.5), Color32::WHITE);
+                        }
+                        let s_ = if n > 1 { "s" } else { "" };
+                        let vn = v.name;
+                        let label = tf!("{vn} ({n} account{s_})", "{vn} ({n} compte{s_})");
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_active, &label));
+                        let resp = resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
+                        if resp.clicked() && !is_active {
+                            nav = Some(Nav::Select(i));
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.add_enabled(!busy, egui::Button::new(tr("Remove from the bar", "Retirer de la barre"))).clicked() {
+                                nav = Some(Nav::Remove(i));
+                                ui.close();
+                            }
+                            ui.label(RichText::new(tr("Accounts stay saved.", "Les comptes restent sauvegardés.")).size(12.0).color(DIM));
+                        });
+                    }
+                    {
+                        let r = rects[self.shown.len()];
+                        let resp = ui.interact(r, Id::new("tab-add"), Sense::click());
+                        let is_active = self.picker && active.is_some();
+                        let h = hover_t(ctx, resp.id, resp.hovered() && !is_active);
+                        p.rect_filled(r, CornerRadius::same(7), ELEVATED.gamma_multiply(h));
+                        let lift = hover_t(ctx, resp.id.with("lift"), resp.hovered() || is_active);
+                        // Le « + » tourne d'un quart de tour au survol.
+                        plus_icon(&p, r.center(), 7.0, lift * std::f32::consts::FRAC_PI_2, mix(DIM, TEXT, lift), 2.0);
+                        let label = tr("Add a launcher", "Ajouter un launcher");
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+                        let resp = resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).with_focus_ring();
+                        if resp.clicked() && !is_active {
+                            nav = Some(Nav::Picker);
+                        }
                     }
                 }
 
@@ -508,31 +511,33 @@ impl App {
                 let pin_r = min_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
                 let lang_r = pin_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
 
-                // Paramètres (langue, mot de passe).
                 let lock_r = lang_r;
-                let resp = window_button(ui, lock_r, "win-settings", tr("Settings", "Paramètres"), false);
-                let h = hover_t(ctx, resp.id, resp.hovered() || self.security);
-                let spin = tween(ctx, Id::new("cog-spin"), if self.security { 1.0 } else { 0.0 }, 0.35);
-                cog_icon(&p, lock_r.center(), mix(mix(DIM, TEXT, h), ACCENT_STRONG, spin), spin * std::f32::consts::FRAC_PI_4 + h * 0.3);
-                if resp.clicked() && !self.locked && !busy {
-                    self.security = !self.security;
-                    self.pw.clear();
-                    self.pw2.clear();
-                    self.pw_err = None;
-                    self.focus_pw = true;
-                    self.pw_setup = false;
-                    self.add = AddStep::Closed;
-                    self.confirm_delete = None;
-                }
+                if !self.locked {
+                    // Paramètres (langue, mot de passe).
+                    let resp = window_button(ui, lock_r, "win-settings", tr("Settings", "Paramètres"), false);
+                    let h = hover_t(ctx, resp.id, resp.hovered() || self.security);
+                    let spin = tween(ctx, Id::new("cog-spin"), if self.security { 1.0 } else { 0.0 }, 0.35);
+                    cog_icon(&p, lock_r.center(), mix(mix(DIM, TEXT, h), ACCENT_STRONG, spin), spin * std::f32::consts::FRAC_PI_4 + h * 0.3);
+                    if resp.clicked() && !self.locked && !busy {
+                        self.security = !self.security;
+                        self.pw.clear();
+                        self.pw2.clear();
+                        self.pw_err = None;
+                        self.focus_pw = true;
+                        self.pw_setup = false;
+                        self.add = AddStep::Closed;
+                        self.confirm_delete = None;
+                    }
 
-                let resp = window_button(ui, pin_r, "win-pin", if self.pinned { tr("Stop keeping on top", "Ne plus garder au premier plan") } else { tr("Keep on top", "Garder au premier plan") }, false);
-                let on = hover_t(ctx, Id::new("pin-on"), self.pinned);
-                let h = hover_t(ctx, resp.id, resp.hovered());
-                pin_icon(&p, pin_r.center(), mix(mix(DIM, TEXT, h), ACCENT_STRONG, on), on);
-                if resp.clicked() {
-                    self.pinned = !self.pinned;
-                    let level = if self.pinned { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
-                    ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
+                    let resp = window_button(ui, pin_r, "win-pin", if self.pinned { tr("Stop keeping on top", "Ne plus garder au premier plan") } else { tr("Keep on top", "Garder au premier plan") }, false);
+                    let on = hover_t(ctx, Id::new("pin-on"), self.pinned);
+                    let h = hover_t(ctx, resp.id, resp.hovered());
+                    pin_icon(&p, pin_r.center(), mix(mix(DIM, TEXT, h), ACCENT_STRONG, on), on);
+                    if resp.clicked() {
+                        self.pinned = !self.pinned;
+                        let level = if self.pinned { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+                        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
+                    }
                 }
 
                 let resp = window_button(ui, min_r, "win-min", tr("Minimize", "Réduire"), false);
@@ -559,7 +564,7 @@ impl App {
                 let left = bar.center().x - w / 2.0;
                 // Ne pas chevaucher les onglets si la fenêtre est étroite.
                 let left = left.max(x + 12.0);
-                if left + w < lock_r.left() - 8.0 {
+                if !self.locked && left + w < lock_r.left() - 8.0 {
                     p.image(self.logo.id(), Rect::from_min_size(Pos2::new(left, cy - 11.0), Vec2::splat(22.0)), uv(), Color32::WHITE);
                     text_mid(&p, Pos2::new(left + 30.0 + galley.size().x / 2.0, cy), "AccountSwitcher", heavy(16.5), MUTED);
                 }
@@ -662,24 +667,19 @@ impl App {
     }
 
     fn lock_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, Id::new("lock-card"), false, |ui| {
-            ui.horizontal(|ui| {
-                ui.image((self.logo.id(), Vec2::splat(36.0)));
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new(tr("AccountSwitcher is locked", "AccountSwitcher est verrouillé")).font(heavy(20.0)).color(TEXT));
-                    ui.label(RichText::new(tr("Enter your password to use your saved accounts.", "Entre ton mot de passe pour utiliser tes comptes sauvegardés.")).size(13.5).color(DIM));
-                });
-            });
-            divider(ui);
+        // Épuré : juste le champ du mot de passe et « mot de passe oublié ».
+        ui.vertical_centered(|ui| {
+            ui.add_space(22.0);
             if self.forgot {
+                ui.set_max_width(520.0);
                 ui.label(RichText::new(tr(
                     "Without the password, your saves can't be decrypted. You can delete them and add your accounts again. Your accounts themselves are not affected.",
                     "Sans le mot de passe, tes sauvegardes ne peuvent pas être déchiffrées. Tu peux les effacer et rajouter tes comptes. Tes comptes eux-mêmes ne sont pas touchés.",
                 )).color(MUTED));
-                ui.add_space(12.0);
-                row_right(ui, |ui| {
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    let w = 160.0 + 100.0 + ui.spacing().item_spacing.x;
+                    ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                     if button(ui, tr("Delete saves", "Effacer les sauvegardes"), Kind::Danger).clicked() {
                         match Store::open_default().and_then(|s| s.reset_password()) {
                             Ok(()) => {
@@ -697,17 +697,23 @@ impl App {
                         self.focus_pw = true;
                     }
                 });
+                ui.add_space(22.0);
                 return;
             }
-            let mut submit = false;
-            ui.horizontal(|ui| {
-                let focus = std::mem::take(&mut self.focus_pw);
-                let edit = Self::password_field(ui, &mut self.pw, tr("Password", "Mot de passe"), focus);
-                submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if button(ui, tr("Unlock", "Déverrouiller"), Kind::Primary).clicked() {
-                    submit = true;
-                }
-            });
+            let focus = std::mem::take(&mut self.focus_pw);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.pw)
+                    .password(true)
+                    .hint_text(tr("Password", "Mot de passe"))
+                    .font(FontId::proportional(16.0))
+                    .horizontal_align(Align::Center)
+                    .desired_width(300.0)
+                    .margin(Margin::symmetric(14, 11)),
+            );
+            if focus {
+                edit.request_focus();
+            }
+            let submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if submit && !self.pw.is_empty() {
                 match Store::open_default().and_then(|s| s.unlock(&self.pw)) {
                     Ok(true) => {
@@ -723,22 +729,23 @@ impl App {
                     }
                     Err(e) => self.pw_err = Some(tf!("Error: {e}", "Erreur : {e}")),
                 }
+            } else if submit {
+                self.focus_pw = true;
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if let Some(e) = &self.pw_err {
-                    ui.label(RichText::new(e).size(13.5).color(DANGER));
-                }
-                let w = ui.available_width();
-                ui.allocate_ui_with_layout(Vec2::new(w, 20.0), Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Label::new(RichText::new(tr("Forgot password?", "Mot de passe oublié ?")).size(13.0).color(DIM).underline()).sense(Sense::click()))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.forgot = true;
-                    }
-                });
-            });
+            match &self.pw_err {
+                Some(e) => ui.label(RichText::new(e).size(13.5).color(DANGER)),
+                None => ui.label(RichText::new(" ").size(13.5)),
+            };
+            ui.add_space(2.0);
+            if ui
+                .add(egui::Label::new(RichText::new(tr("Forgot password?", "Mot de passe oublié ?")).size(13.0).color(DIM).underline()).sense(Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.forgot = true;
+            }
+            ui.add_space(22.0);
         });
     }
 
