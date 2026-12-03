@@ -398,7 +398,7 @@ impl App {
         egui::TopBottomPanel::top("title")
             .exact_height(46.0)
             .show_separator_line(false)
-            .frame(Frame::new().fill(SURFACE))
+            .frame(Frame::new().fill(if self.locked { BASE } else { SURFACE }))
             .show(ctx, |ui| {
                 let bar = ui.max_rect();
                 // Zone de déplacement de la fenêtre (en dessous des boutons).
@@ -413,11 +413,13 @@ impl App {
                 let p = ui.painter().clone();
                 // Liseré d'accent sous la barre (vire au vert vif pendant une action).
                 let pulse = ctx.animate_bool_with_time_and_easing(Id::new("busy-line"), busy, 0.3, easing::cubic_out);
-                p.rect_filled(
-                    Rect::from_min_max(Pos2::new(bar.left(), bar.bottom() - 2.0), bar.right_bottom()),
-                    CornerRadius::ZERO,
-                    mix(ACCENT, ACCENT_STRONG, pulse),
-                );
+                if !self.locked {
+                    p.rect_filled(
+                        Rect::from_min_max(Pos2::new(bar.left(), bar.bottom() - 2.0), bar.right_bottom()),
+                        CornerRadius::ZERO,
+                        mix(ACCENT, ACCENT_STRONG, pulse),
+                    );
+                }
 
                 let cy = bar.center().y - 1.0;
                 let mut x = bar.left() + 10.0;
@@ -737,16 +739,21 @@ impl App {
                 Some(e) => ui.label(RichText::new(e).size(13.5).color(DANGER)),
                 None => ui.label(RichText::new(" ").size(13.5)),
             };
-            ui.add_space(2.0);
-            if ui
-                .add(egui::Label::new(RichText::new(tr("Forgot password?", "Mot de passe oublié ?")).size(13.0).color(DIM).underline()).sense(Sense::click()))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                self.forgot = true;
-            }
-            ui.add_space(22.0);
+            ui.add_space(14.0);
         });
+        if !self.forgot {
+            // « Mot de passe oublié ? » en bas à droite.
+            let w = ui.available_width();
+            ui.allocate_ui_with_layout(Vec2::new(w, 20.0), Layout::right_to_left(Align::Max), |ui| {
+                if ui
+                    .add(egui::Label::new(RichText::new(tr("Forgot password?", "Mot de passe oublié ?")).size(13.0).color(DIM).underline()).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.forgot = true;
+                }
+            });
+        }
     }
 
     // ---------- Page « Mot de passe » ----------
