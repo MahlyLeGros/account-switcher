@@ -108,6 +108,10 @@ pub struct App {
     forgot: bool,
     /// Paramètres : formulaire « définir un mot de passe » ouvert.
     pw_setup: bool,
+    /// Mot de passe actuel (pour changer / retirer).
+    pw_old: String,
+    pw_rm: String,
+    rm_err: Option<String>,
     last_input: Instant,
 }
 
@@ -192,6 +196,9 @@ impl App {
             focus_pw: true,
             forgot: false,
             pw_setup: false,
+            pw_old: String::new(),
+            pw_rm: String::new(),
+            rm_err: None,
             last_input: now,
         };
         if let Ok(store) = Store::open_default() {
@@ -527,6 +534,9 @@ impl App {
                         self.pw_err = None;
                         self.focus_pw = true;
                         self.pw_setup = false;
+                        self.pw_old.clear();
+                        self.pw_rm.clear();
+                        self.rm_err = None;
                         self.add = AddStep::Closed;
                         self.confirm_delete = None;
                     }
@@ -840,7 +850,11 @@ impl App {
             )).size(13.5).color(DANGER));
             ui.add_space(12.0);
             let focus = std::mem::take(&mut self.focus_pw);
-            Self::password_field(ui, &mut self.pw, tr("New password", "Nouveau mot de passe"), focus);
+            if self.has_pw {
+                Self::password_field(ui, &mut self.pw_old, tr("Current password", "Mot de passe actuel"), focus);
+                ui.add_space(6.0);
+            }
+            Self::password_field(ui, &mut self.pw, tr("New password", "Nouveau mot de passe"), focus && !self.has_pw);
             ui.add_space(6.0);
             // Confirmation + boutons sur la même ligne (pas de ligne vide en bas).
             let mut go = false;
@@ -864,8 +878,12 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new(e).size(13.5).color(DANGER));
             }
+            let old_ok = |old: &str| Store::open_default().and_then(|s| s.unlock(old)).unwrap_or(false);
             if go {
-                if self.pw.chars().count() < 4 {
+                if self.has_pw && !old_ok(&self.pw_old) {
+                    self.pw_err = Some(tr("The current password is wrong.", "Le mot de passe actuel est faux.").into());
+                    self.pw_old.clear();
+                } else if self.pw.chars().count() < 4 {
                     self.pw_err = Some(tr("At least 4 characters.", "Au moins 4 caractères.").into());
                 } else if self.pw != self.pw2 {
                     self.pw_err = Some(tr("The two passwords are different.", "Les deux mots de passe sont différents.").into());
@@ -881,6 +899,7 @@ impl App {
                     }
                     self.pw.clear();
                     self.pw2.clear();
+                    self.pw_old.clear();
                     self.pw_err = None;
                 }
             }
@@ -894,9 +913,28 @@ impl App {
                     "Your saves will only be protected by your Windows session again.",
                     "Tes sauvegardes seront de nouveau protégées seulement par ta session Windows.",
                 )).color(MUTED));
-                ui.add_space(10.0);
-                row_right(ui, |ui| {
+                ui.add_space(12.0);
+                let mut go = false;
+                ui.horizontal(|ui| {
+                    let edit = Self::password_field(ui, &mut self.pw_rm, tr("Current password", "Mot de passe actuel"), false);
+                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !busy {
+                        go = true;
+                    }
                     if ui.add_enabled_ui(!busy, |ui| button(ui, tr("Remove", "Retirer"), Kind::Danger)).inner.clicked() {
+                        go = true;
+                    }
+                });
+                if let Some(e) = &self.rm_err {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(e).size(13.5).color(DANGER));
+                }
+                if go {
+                    let ok = Store::open_default().and_then(|s| s.unlock(&self.pw_rm)).unwrap_or(false);
+                    self.pw_rm.clear();
+                    if !ok {
+                        self.rm_err = Some(tr("The current password is wrong.", "Le mot de passe actuel est faux.").into());
+                    } else {
+                        self.rm_err = None;
                         match Store::open_default().and_then(|s| s.set_password(None)) {
                             Ok(()) => {
                                 self.has_pw = false;
@@ -906,7 +944,7 @@ impl App {
                             Err(e) => self.set_status(false, tf!("Error: {e}", "Erreur : {e}")),
                         }
                     }
-                });
+                }
             });
         }
     }
