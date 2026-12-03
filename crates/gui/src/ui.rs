@@ -397,14 +397,14 @@ impl App {
                         None => {
                             p.circle_filled(ir.center(), ir.width() / 2.0, v.accent.gamma_multiply(0.6 + 0.4 * lift));
                             let initial = v.name.chars().next().unwrap_or('?').to_string();
-                            p.text(ir.center(), Align2::CENTER_CENTER, initial, semi(12.0), Color32::BLACK);
+                            text_mid(&p, ir.center(), &initial, semi(12.0), Color32::BLACK);
                         }
                     }
                     let n = v.profiles.len();
                     if n > 0 {
                         let c = r.right_top() + Vec2::new(-6.0, 7.0);
                         p.circle_filled(c, 7.0, if is_active { ACCENT_STRONG } else { INPUT });
-                        p.text(c, Align2::CENTER_CENTER, n.to_string(), semi(9.5), Color32::WHITE);
+                        text_mid(&p, c, &n.to_string(), semi(9.5), Color32::WHITE);
                     }
                     let label = format!("{} ({n} compte{})", v.name, if n > 1 { "s" } else { "" });
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_active, &label));
@@ -479,7 +479,7 @@ impl App {
                 let left = left.max(x + 12.0);
                 if left + w < pin_r.left() - 8.0 {
                     p.image(self.logo.id(), Rect::from_min_size(Pos2::new(left, cy - 11.0), Vec2::splat(22.0)), uv(), Color32::WHITE);
-                    p.galley(Pos2::new(left + 30.0, cy - galley.size().y / 2.0), galley, MUTED);
+                    text_mid(&p, Pos2::new(left + 30.0 + galley.size().x / 2.0, cy), "AccountSwitcher", heavy(16.5), MUTED);
                 }
             });
         nav
@@ -1138,7 +1138,7 @@ fn segmented(ui: &mut egui::Ui, items: &[&str], active: usize) {
     p.rect_filled(Rect::from_min_size(Pos2::new(hx, seg[active].top()), Vec2::new(hw, seg[active].height())), CornerRadius::same(5), ACCENT_SOFT);
     for (k, (g, r)) in galleys.into_iter().zip(seg).enumerate() {
         let c = if k == active { Color32::WHITE } else { DIM };
-        p.galley(r.center() - g.size() / 2.0, g, c);
+        text_mid(p, r.center(), g.text(), font.clone(), c);
     }
 }
 
@@ -1148,7 +1148,7 @@ fn pill(ui: &mut egui::Ui, text: &str, fill: Color32, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 20.0, 24.0), Sense::hover());
     ui.painter().rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0_f32, BORDER.gamma_multiply(0.6)), StrokeKind::Inside);
     bevel(ui.painter(), rect.shrink(1.5), 4.5, Color32::from_white_alpha(30), Color32::from_black_alpha(60));
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+    text_mid(ui.painter(), rect.center(), text, semi(11.5), color);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1191,7 +1191,7 @@ fn button(ui: &mut egui::Ui, text: &str, kind: Kind) -> egui::Response {
     } else if enabled {
         bevel(p, r.shrink(1.5), 5.5, Color32::from_white_alpha((22.0 + 20.0 * h) as u8), Color32::from_black_alpha(80));
     }
-    p.galley(r.center() - g.size() / 2.0, g, txt);
+    text_mid(p, r.center(), text, semi(14.0), txt);
     let label = text.to_string();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label));
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
@@ -1220,7 +1220,7 @@ fn launcher_icon(ui: &mut egui::Ui, name: &str, icon: Option<&egui::TextureHandl
         None => {
             p.circle_filled(rect.center(), size / 2.0, accent);
             let initial = name.chars().next().unwrap_or('?').to_string();
-            p.text(rect.center(), Align2::CENTER_CENTER, initial, heavy(size * 0.5), Color32::BLACK);
+            text_mid(p, rect.center(), &initial, heavy(size * 0.5), Color32::BLACK);
         }
     }
 }
@@ -1231,13 +1231,17 @@ fn avatar(ui: &mut egui::Ui, name: &str, active: bool) {
     let hue = name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 360;
     let color: Color32 = egui::ecolor::Hsva::new(hue as f32 / 360.0, 0.45, 0.55, 1.0).into();
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(8), color);
-    bevel(p, rect.shrink(0.5), 7.5, Color32::from_white_alpha(70), Color32::from_black_alpha(80));
-    if active {
-        p.rect_stroke(rect.expand(2.5), CornerRadius::same(10), Stroke::new(2.0_f32, ACCENT_STRONG), StrokeKind::Inside);
+    // Compte actif : anneau vert autour, avec un petit espace égal sur les 4 côtés.
+    let on = ui.ctx().animate_bool_with_time_and_easing(ui.id().with(("avatar", name)), active, 0.25, easing::cubic_out);
+    let inner = rect.shrink(4.0 * on);
+    if on > 0.0 {
+        p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(2.0_f32, ACCENT_STRONG.gamma_multiply(on)), StrokeKind::Inside);
     }
+    let radius = (8.0 - 2.5 * on).round() as u8;
+    p.rect_filled(inner, CornerRadius::same(radius), color);
+    bevel(p, inner.shrink(0.5), radius as f32 - 0.5, Color32::from_white_alpha(60), Color32::from_black_alpha(60));
     let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-    p.text(rect.center(), Align2::CENTER_CENTER, initial, heavy(17.0), Color32::WHITE);
+    text_mid(p, inner.center(), &initial, heavy(17.0 - 2.0 * on), Color32::WHITE);
 }
 
 trait FocusRing {
@@ -1334,6 +1338,16 @@ fn pin_icon(p: &egui::Painter, c: Pos2, color: Color32, on: f32) {
     p.line_segment([pt(-2.5, -1.0), pt(-6.0, 1.0)], st);
     p.line_segment([pt(2.5, -1.0), pt(6.0, 1.0)], st);
     p.line_segment([pt(0.0, 1.0), pt(0.0, 8.0)], st);
+}
+
+/// Texte centré visuellement : horizontalement sur ses glyphes, verticalement
+/// sur la hauteur des majuscules (les jambages ne décalent pas le texte).
+fn text_mid(p: &egui::Painter, center: Pos2, text: &str, font: FontId, color: Color32) {
+    let g = p.layout_no_wrap(text.to_string(), font.clone(), color);
+    let cap = p.layout_no_wrap("H".into(), font, color);
+    let x = center.x - (g.mesh_bounds.min.x + g.mesh_bounds.max.x) / 2.0;
+    let y = center.y - (cap.mesh_bounds.min.y + cap.mesh_bounds.max.y) / 2.0;
+    p.galley(Pos2::new(x, y), g, color);
 }
 
 /// Mélange de deux couleurs (alpha compris).
