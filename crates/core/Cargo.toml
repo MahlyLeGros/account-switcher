@@ -8,6 +8,9 @@ license.workspace = true
 thiserror.workspace = true
 dirs.workspace = true
 serde_json.workspace = true
+argon2 = "0.5"
+aes-gcm = "0.10"
+getrandom = "0.2"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [target.'cfg(windows)'.dependencies]

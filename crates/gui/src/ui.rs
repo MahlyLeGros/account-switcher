@@ -36,6 +36,8 @@ const DANGER_SOFT: Color32 = Color32::from_rgb(120, 38, 34);
 /// Durées des transitions (secondes).
 const FAST: f32 = 0.15;
 const PAGE: f32 = 0.30;
+/// Verrouillage automatique après ce temps sans activité (mot de passe défini).
+const IDLE_LOCK_SECS: u64 = 600;
 
 struct LauncherView {
     id: &'static str,
@@ -93,6 +95,18 @@ pub struct App {
     page_at: Instant,
     /// Bas du contenu de la page (pour ajuster la hauteur de la fenêtre).
     fit_bottom: Option<f32>,
+    /// Mot de passe défini / appli verrouillée.
+    has_pw: bool,
+    locked: bool,
+    /// Page « Mot de passe » ouverte.
+    security: bool,
+    pw: String,
+    pw2: String,
+    pw_err: Option<String>,
+    focus_pw: bool,
+    /// « Mot de passe oublié » : confirmation d'effacement affichée.
+    forgot: bool,
+    last_input: Instant,
 }
 
 impl App {
@@ -167,8 +181,19 @@ impl App {
             page: (false, None),
             page_at: now,
             fit_bottom: None,
+            has_pw: false,
+            locked: false,
+            security: false,
+            pw: String::new(),
+            pw2: String::new(),
+            pw_err: None,
+            focus_pw: true,
+            forgot: false,
+            last_input: now,
         };
         if let Ok(store) = Store::open_default() {
+            app.has_pw = store.has_password();
+            app.locked = app.has_pw;
             for id in store.enabled_launchers() {
                 if let Some(i) = app.launchers.iter().position(|v| v.id == id) {
                     app.shown.push(i);
@@ -256,6 +281,10 @@ impl App {
     }
 
     fn navigate(&mut self, nav: Nav) {
+        if self.locked {
+            return;
+        }
+        self.security = false;
         match nav {
             Nav::Select(i) => {
                 self.selected = Some(i);
@@ -282,7 +311,21 @@ impl eframe::App for App {
             self.add = AddStep::Closed;
             self.confirm_delete = None;
         }
-        let page = (self.picker, self.selected);
+        // Verrouillage auto après 10 minutes sans activité.
+        if ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving()) {
+            self.last_input = Instant::now();
+        }
+        if self.has_pw && !self.locked && !busy {
+            if self.last_input.elapsed().as_secs() >= IDLE_LOCK_SECS {
+                self.lock_now();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs(30));
+            }
+        }
+        let page = (
+            self.picker,
+            if self.locked { Some(usize::MAX) } else if self.security { Some(usize::MAX - 1) } else { self.selected },
+        );
         if page != self.page {
             self.page = page;
             self.page_at = Instant::now();
@@ -303,6 +346,14 @@ impl eframe::App for App {
                 let t = progress(ctx, self.page_at, 0.0, PAGE);
                 ui.multiply_opacity(t);
                 ui.with_visual_transform(TSTransform::from_translation(Vec2::new(0.0, (1.0 - t) * 14.0)), |ui| {
+                    if self.locked {
+                        self.lock_view(ui);
+                        return;
+                    }
+                    if self.security {
+                        self.security_view(ui, busy);
+                        return;
+                    }
                     let sel = match self.selected {
                         Some(s) if !self.picker => s,
                         _ => {
@@ -374,7 +425,9 @@ impl App {
                     rects.push(Rect::from_min_size(Pos2::new(x, cy - tab.y / 2.0), tab));
                     x += tab.x + 4.0;
                 }
-                let active = if self.picker {
+                let active = if self.locked || self.security {
+                    None
+                } else if self.picker {
                     Some(self.shown.len())
                 } else {
                     self.selected.and_then(|s| self.shown.iter().position(|&i| i == s))
@@ -431,7 +484,7 @@ impl App {
                 {
                     let r = rects[self.shown.len()];
                     let resp = ui.interact(r, Id::new("tab-add"), Sense::click());
-                    let is_active = self.picker;
+                    let is_active = self.picker && active.is_some();
                     let h = hover_t(ctx, resp.id, resp.hovered() && !is_active);
                     p.rect_filled(r, CornerRadius::same(7), ELEVATED.gamma_multiply(h));
                     let lift = hover_t(ctx, resp.id.with("lift"), resp.hovered() || is_active);
@@ -451,6 +504,23 @@ impl App {
                 let min_r = close_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
                 let pin_r = min_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
                 let lang_r = pin_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
+                let lock_r = lang_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
+
+                // Mot de passe : ouvre la page « Mot de passe ».
+                let tip = if self.has_pw { tr("Password and lock", "Mot de passe et verrouillage") } else { tr("Protect with a password", "Protéger par un mot de passe") };
+                let resp = window_button(ui, lock_r, "win-lock", tip, false);
+                let h = hover_t(ctx, resp.id, resp.hovered() || self.security);
+                let on = hover_t(ctx, Id::new("lock-on"), self.has_pw);
+                lock_icon(&p, lock_r.center(), mix(mix(DIM, TEXT, h), ACCENT_STRONG, on), on);
+                if resp.clicked() && !self.locked && !busy {
+                    self.security = !self.security;
+                    self.pw.clear();
+                    self.pw2.clear();
+                    self.pw_err = None;
+                    self.focus_pw = true;
+                    self.add = AddStep::Closed;
+                    self.confirm_delete = None;
+                }
 
                 // Langue : EN / FR.
                 let fr = switcher_core::lang::fr();
@@ -498,7 +568,7 @@ impl App {
                 let left = bar.center().x - w / 2.0;
                 // Ne pas chevaucher les onglets si la fenêtre est étroite.
                 let left = left.max(x + 12.0);
-                if left + w < lang_r.left() - 8.0 {
+                if left + w < lock_r.left() - 8.0 {
                     p.image(self.logo.id(), Rect::from_min_size(Pos2::new(left, cy - 11.0), Vec2::splat(22.0)), uv(), Color32::WHITE);
                     text_mid(&p, Pos2::new(left + 30.0 + galley.size().x / 2.0, cy), "AccountSwitcher", heavy(16.5), MUTED);
                 }
@@ -560,6 +630,218 @@ impl App {
                     });
                 bevel(ui.painter(), r.response.rect.shrink(1.5), 7.5, Color32::from_white_alpha(30), Color32::from_black_alpha(90));
             });
+    }
+
+    fn lock_now(&mut self) {
+        if let Ok(s) = Store::open_default() {
+            s.lock();
+        }
+        self.locked = true;
+        self.security = false;
+        self.pw.clear();
+        self.pw2.clear();
+        self.pw_err = None;
+        self.focus_pw = true;
+        self.forgot = false;
+        self.add = AddStep::Closed;
+        self.confirm_delete = None;
+    }
+
+    fn password_field(ui: &mut egui::Ui, text: &mut String, hint: &str, focus: bool) -> egui::Response {
+        let r = ui.add(
+            egui::TextEdit::singleline(text)
+                .password(true)
+                .hint_text(hint)
+                .font(FontId::proportional(15.0))
+                .desired_width(260.0)
+                .margin(Margin::symmetric(12, 9)),
+        );
+        if focus {
+            r.request_focus();
+        }
+        r
+    }
+
+    // ---------- Écran verrouillé ----------
+    fn lock_view(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        card(ui, Id::new("lock-card"), false, |ui| {
+            ui.horizontal(|ui| {
+                ui.image((self.logo.id(), Vec2::splat(36.0)));
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(tr("AccountSwitcher is locked", "AccountSwitcher est verrouillé")).font(heavy(20.0)).color(TEXT));
+                    ui.label(RichText::new(tr("Enter your password to use your saved accounts.", "Entre ton mot de passe pour utiliser tes comptes sauvegardés.")).size(13.5).color(DIM));
+                });
+            });
+            divider(ui);
+            if self.forgot {
+                ui.label(RichText::new(tr(
+                    "Without the password, your saves can't be decrypted. You can delete them and add your accounts again. Your accounts themselves are not affected.",
+                    "Sans le mot de passe, tes sauvegardes ne peuvent pas être déchiffrées. Tu peux les effacer et rajouter tes comptes. Tes comptes eux-mêmes ne sont pas touchés.",
+                )).color(MUTED));
+                ui.add_space(12.0);
+                row_right(ui, |ui| {
+                    if button(ui, tr("Delete saves", "Effacer les sauvegardes"), Kind::Danger).clicked() {
+                        match Store::open_default().and_then(|s| s.reset_password()) {
+                            Ok(()) => {
+                                self.has_pw = false;
+                                self.locked = false;
+                                self.forgot = false;
+                                self.refresh();
+                                self.set_status(true, tr("Saves deleted. Add your accounts again.", "Sauvegardes effacées. Rajoute tes comptes.").into());
+                            }
+                            Err(e) => self.set_status(false, tf!("Error: {e}", "Erreur : {e}")),
+                        }
+                    }
+                    if button(ui, tr("Cancel", "Annuler"), Kind::Ghost).clicked() {
+                        self.forgot = false;
+                        self.focus_pw = true;
+                    }
+                });
+                return;
+            }
+            let mut submit = false;
+            ui.horizontal(|ui| {
+                let focus = std::mem::take(&mut self.focus_pw);
+                let edit = Self::password_field(ui, &mut self.pw, tr("Password", "Mot de passe"), focus);
+                submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if button(ui, tr("Unlock", "Déverrouiller"), Kind::Primary).clicked() {
+                    submit = true;
+                }
+            });
+            if submit && !self.pw.is_empty() {
+                match Store::open_default().and_then(|s| s.unlock(&self.pw)) {
+                    Ok(true) => {
+                        self.locked = false;
+                        self.pw.clear();
+                        self.pw_err = None;
+                        self.last_input = Instant::now();
+                    }
+                    Ok(false) => {
+                        self.pw.clear();
+                        self.pw_err = Some(tr("Wrong password.", "Mauvais mot de passe.").into());
+                        self.focus_pw = true;
+                    }
+                    Err(e) => self.pw_err = Some(tf!("Error: {e}", "Erreur : {e}")),
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if let Some(e) = &self.pw_err {
+                    ui.label(RichText::new(e).size(13.5).color(DANGER));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Label::new(RichText::new(tr("Forgot password?", "Mot de passe oublié ?")).size(13.0).color(DIM).underline()).sense(Sense::click()))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.forgot = true;
+                    }
+                });
+            });
+        });
+    }
+
+    // ---------- Page « Mot de passe » ----------
+    fn security_view(&mut self, ui: &mut egui::Ui, busy: bool) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(tr("Password", "Mot de passe")).font(heavy(21.0)).color(TEXT));
+                let sub = if self.has_pw {
+                    tr("Your saves are protected by your password.", "Tes sauvegardes sont protégées par ton mot de passe.")
+                } else {
+                    tr("Your saves are only protected by your Windows session.", "Tes sauvegardes sont seulement protégées par ta session Windows.")
+                };
+                ui.label(RichText::new(sub).size(13.5).color(DIM));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, tr("Close", "Fermer"), Kind::Ghost).clicked() {
+                    self.security = false;
+                }
+                if self.has_pw && button(ui, tr("Lock now", "Verrouiller"), Kind::Ghost).clicked() {
+                    self.lock_now();
+                }
+            });
+        });
+        ui.add_space(14.0);
+        card(ui, Id::new("pw-card"), false, |ui| {
+            let title = if self.has_pw { tr("Change the password", "Changer le mot de passe") } else { tr("Set a password", "Définir un mot de passe") };
+            ui.label(RichText::new(title).font(semi(16.5)).color(TEXT));
+            divider(ui);
+            ui.label(RichText::new(tr(
+                "The password encrypts your saved accounts (in addition to Windows), and the app asks for it when it starts and after 10 minutes without use. Nobody can switch accounts without it.",
+                "Le mot de passe chiffre tes comptes sauvegardés (en plus de Windows), et l'appli le demande au démarrage et après 10 minutes sans utilisation. Personne ne peut changer de compte sans lui.",
+            )).color(MUTED));
+            ui.add_space(6.0);
+            ui.label(RichText::new(tr(
+                "If you forget it, your saves can't be recovered: you'll have to add your accounts again.",
+                "Si tu l'oublies, tes sauvegardes ne pourront pas être récupérées : il faudra rajouter tes comptes.",
+            )).size(13.5).color(DANGER));
+            ui.add_space(12.0);
+            let focus = std::mem::take(&mut self.focus_pw);
+            Self::password_field(ui, &mut self.pw, tr("New password", "Nouveau mot de passe"), focus);
+            ui.add_space(6.0);
+            let edit2 = Self::password_field(ui, &mut self.pw2, tr("Confirm the password", "Confirme le mot de passe"), false);
+            let enter = edit2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(10.0);
+            let mut go = false;
+            row_right(ui, |ui| {
+                let label = if self.has_pw { tr("Change", "Changer") } else { tr("Set password", "Définir le mot de passe") };
+                if ui.add_enabled_ui(!busy, |ui| button(ui, label, Kind::Primary)).inner.clicked() || (enter && !busy) {
+                    go = true;
+                }
+                if let Some(e) = &self.pw_err {
+                    ui.label(RichText::new(e).size(13.5).color(DANGER));
+                }
+            });
+            if go {
+                if self.pw.chars().count() < 4 {
+                    self.pw_err = Some(tr("At least 4 characters.", "Au moins 4 caractères.").into());
+                } else if self.pw != self.pw2 {
+                    self.pw_err = Some(tr("The two passwords are different.", "Les deux mots de passe sont différents.").into());
+                } else {
+                    match Store::open_default().and_then(|s| s.set_password(Some(&self.pw))) {
+                        Ok(()) => {
+                            let msg = if self.has_pw { tr("Password changed.", "Mot de passe changé.") } else { tr("Password set: your saves are now encrypted with it.", "Mot de passe défini : tes sauvegardes sont maintenant chiffrées avec.") };
+                            self.set_status(true, msg.into());
+                            self.has_pw = true;
+                            self.security = false;
+                        }
+                        Err(e) => self.set_status(false, tf!("Error: {e}", "Erreur : {e}")),
+                    }
+                    self.pw.clear();
+                    self.pw2.clear();
+                    self.pw_err = None;
+                }
+            }
+        });
+        if self.has_pw {
+            ui.add_space(12.0);
+            card(ui, Id::new("pw-remove"), false, |ui| {
+                ui.label(RichText::new(tr("Remove the password", "Retirer le mot de passe")).font(semi(16.5)).color(TEXT));
+                divider(ui);
+                ui.label(RichText::new(tr(
+                    "Your saves will only be protected by your Windows session again.",
+                    "Tes sauvegardes seront de nouveau protégées seulement par ta session Windows.",
+                )).color(MUTED));
+                ui.add_space(10.0);
+                row_right(ui, |ui| {
+                    if ui.add_enabled_ui(!busy, |ui| button(ui, tr("Remove", "Retirer"), Kind::Danger)).inner.clicked() {
+                        match Store::open_default().and_then(|s| s.set_password(None)) {
+                            Ok(()) => {
+                                self.has_pw = false;
+                                self.security = false;
+                                self.set_status(true, tr("Password removed.", "Mot de passe retiré.").into());
+                            }
+                            Err(e) => self.set_status(false, tf!("Error: {e}", "Erreur : {e}")),
+                        }
+                    }
+                });
+            });
+        }
     }
 
     // ---------- Page d'un launcher ----------
@@ -1380,6 +1662,25 @@ fn plus_icon(p: &egui::Painter, c: Pos2, r: f32, angle: f32, color: Color32, wid
 }
 
 /// Punaise : penchée quand inactive, droite quand la fenêtre est épinglée.
+fn lock_icon(p: &egui::Painter, c: Pos2, color: Color32, on: f32) {
+    let st = Stroke::new(1.7_f32, color);
+    let body = Rect::from_center_size(c + Vec2::new(0.0, 3.0), Vec2::new(13.0, 9.5));
+    p.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Middle);
+    // Anse : s'ouvre (décalée vers le haut) quand aucun mot de passe.
+    let lift = (1.0 - on) * 2.5;
+    let top = c + Vec2::new(0.0, -2.0 - lift);
+    let pts: Vec<Pos2> = (0..=12)
+        .map(|i| {
+            let a = std::f32::consts::PI * (i as f32 / 12.0);
+            top + Vec2::new(-4.0 * a.cos(), -4.0 * a.sin())
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, st));
+    p.line_segment([top + Vec2::new(-4.0, 0.0), Pos2::new(top.x - 4.0, body.top() - lift * 0.0)], st);
+    p.line_segment([top + Vec2::new(4.0, 0.0), Pos2::new(top.x + 4.0, body.top() - lift)], st);
+    p.circle_filled(body.center(), 1.3, color);
+}
+
 fn pin_icon(p: &egui::Painter, c: Pos2, color: Color32, on: f32) {
     let rot = egui::emath::Rot2::from_angle((1.0 - on) * 0.6);
     let pt = |x: f32, y: f32| c + rot * Vec2::new(x, y);

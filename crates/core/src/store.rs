@@ -349,6 +349,105 @@ impl Store {
         Ok(())
     }
 
+    // ---------- Mot de passe (optionnel) ----------
+
+    pub fn has_password(&self) -> bool {
+        self.root.join(PASSWORD_FILE).is_file()
+    }
+
+    /// Vérifie le mot de passe et, s'il est bon, déverrouille les sauvegardes.
+    pub fn unlock(&self, password: &str) -> Result<bool> {
+        let v: serde_json::Value = serde_json::from_slice(&fs::read(self.root.join(PASSWORD_FILE))?)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let field = |k: &str| v.get(k).and_then(|x| x.as_str()).and_then(from_hex).ok_or_else(|| std::io::Error::other("password.json invalide"));
+        let (salt, check) = (field("salt")?, field("check")?);
+        let key = crypto::derive_key(password, &salt)?;
+        if crypto::open(&key, &check).ok().as_deref() != Some(PASSWORD_CHECK) {
+            log::line("mot de passe : refusé");
+            return Ok(false);
+        }
+        crypto::set_key(Some(key));
+        log::line("mot de passe : déverrouillé");
+        Ok(true)
+    }
+
+    /// Reverrouille (oublie la clé en mémoire).
+    pub fn lock(&self) {
+        crypto::set_key(None);
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.has_password() && !crypto::has_key()
+    }
+
+    /// Définit, change (`Some`) ou retire (`None`) le mot de passe, et
+    /// rechiffre toutes les sauvegardes en conséquence. Il faut être
+    /// déverrouillé.
+    pub fn set_password(&self, password: Option<&str>) -> Result<()> {
+        if self.is_locked() {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked").into());
+        }
+        // 1. Tout déchiffrer en mémoire (avec la clé actuelle).
+        let mut files = Vec::new();
+        collect_enc(&self.root.join("profiles"), &mut files);
+        let mut plain = Vec::with_capacity(files.len());
+        for f in &files {
+            plain.push(crypto::unprotect(&fs::read(f)?)?);
+        }
+        // 2. Nouvelle clé.
+        let new_key = match password {
+            Some(pw) => {
+                let salt = crypto::random_bytes(16)?;
+                let key = crypto::derive_key(pw, &salt)?;
+                let check = crypto::seal(&key, PASSWORD_CHECK)?;
+                let json = serde_json::json!({ "v": 1, "salt": to_hex(&salt), "check": to_hex(&check) });
+                // Écrit d'abord le fichier du mot de passe : les sauvegardes
+                // pas encore rechiffrées restent lisibles en cas de coupure.
+                let tmp = self.root.join(format!("{PASSWORD_FILE}.tmp"));
+                fs::write(&tmp, json.to_string())?;
+                Some((key, tmp))
+            }
+            None => None,
+        };
+        // Changement de mot de passe : on écrit le nouveau fichier avant de
+        // rechiffrer, sinon les sauvegardes déjà rechiffrées seraient perdues.
+        if let Some((_, tmp)) = &new_key {
+            fs::rename(tmp, self.root.join(PASSWORD_FILE))?;
+        }
+        crypto::set_key(new_key.as_ref().map(|(k, _)| *k));
+        // 3. Rechiffrer chaque fichier.
+        for (f, data) in files.iter().zip(plain) {
+            let tmp = f.with_extension("tmp");
+            fs::write(&tmp, crypto::protect(&data)?)?;
+            fs::rename(&tmp, f)?;
+        }
+        if password.is_none() {
+            let p = self.root.join(PASSWORD_FILE);
+            if p.exists() {
+                fs::remove_file(p)?;
+            }
+        }
+        log::line(format!("mot de passe : {} ({} fichier(s) rechiffré(s))", if password.is_some() { "défini" } else { "retiré" }, files.len()));
+        Ok(())
+    }
+
+    /// Mot de passe oublié : efface toutes les sauvegardes et le mot de passe.
+    /// Les comptes eux-mêmes ne sont pas touchés.
+    pub fn reset_password(&self) -> Result<()> {
+        let profiles = self.root.join("profiles");
+        if profiles.exists() {
+            fs::remove_dir_all(&profiles)?;
+        }
+        fs::create_dir_all(&profiles)?;
+        let p = self.root.join(PASSWORD_FILE);
+        if p.exists() {
+            fs::remove_file(p)?;
+        }
+        crypto::set_key(None);
+        log::line("mot de passe oublié : sauvegardes effacées");
+        Ok(())
+    }
+
     /// Contenu déchiffré d'un fichier de session sauvegardé (`key`) du profil.
     pub fn saved_file(&self, provider: &str, name: &str, key: &str) -> Result<Vec<u8>> {
         let dir = self.profile_dir(provider, name);
@@ -393,6 +492,31 @@ const ACCOUNT_KEY: &str = "account.txt";
 const LAUNCHERS_FILE: &str = "launchers.txt";
 const LANG_FILE: &str = "lang.txt";
 const ENC_EXT: &str = "dpapi";
+const PASSWORD_FILE: &str = "password.json";
+const PASSWORD_CHECK: &[u8] = b"AccountSwitcher password check";
+
+fn collect_enc(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect_enc(&p, out);
+        } else if p.extension().is_some_and(|x| x == ENC_EXT) {
+            out.push(p);
+        }
+    }
+}
+
+fn to_hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
 
 /// Emplacement d'un élément dans un profil : dossier `key`, fichier chiffré
 /// `key.dpapi`, ou ancien fichier en clair `key`.
