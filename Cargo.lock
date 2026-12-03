@@ -2277,7 +2277,7 @@ dependencies = [
 
 [[package]]
 name = "switcher-cli"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2286,7 +2286,7 @@ dependencies = [
 
 [[package]]
 name = "switcher-core"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "dirs",
  "serde_json",
@@ -2296,7 +2296,7 @@ dependencies = [
 
 [[package]]
 name = "switcher-gui"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "eframe",
  "embed-resource",

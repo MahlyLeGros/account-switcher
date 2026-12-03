@@ -79,6 +79,8 @@ pub struct App {
     new_name: String,
     /// Donner le focus au champ « nom » à son apparition.
     focus_name: bool,
+    /// L'étape 1 a rouvert le launcher sur l'écran de connexion.
+    login_opened: bool,
     confirm_delete: Option<String>,
     status: Option<(bool, String)>,
     status_at: Instant,
@@ -151,6 +153,7 @@ impl App {
             add: AddStep::Closed,
             new_name: String::new(),
             focus_name: false,
+            login_opened: false,
             confirm_delete: None,
             status: None,
             status_at: now,
@@ -643,7 +646,7 @@ impl App {
         let step = self.add;
         card(ui, Id::new("add-card"), true, |ui| {
             let (n, title) = match step {
-                AddStep::Name => (2, "Nommer le compte connecté"),
+                AddStep::Name => (2, "Ajouter un compte : lui donner un nom"),
                 _ => (1, "Ajouter un compte"),
             };
             card_header(ui, title, |ui| {
@@ -653,31 +656,84 @@ impl App {
             match step {
                 AddStep::Intro => {
                     ui.label(
-                        RichText::new(format!(
-                            "1. Ouvre l'écran de connexion de {vname} sans déconnecter le compte actuel.\n\
-                             2. Connecte-toi en cochant « rester connecté ».\n\
-                             3. Reviens ici pour donner un nom au compte."
-                        ))
-                        .color(MUTED),
+                        RichText::new(format!("Le compte que tu veux ajouter est-il déjà connecté dans {vname} en ce moment ?"))
+                            .font(semi(14.5))
+                            .color(TEXT),
                     );
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if button(ui, "Ouvrir l'écran de connexion", Kind::Primary).clicked() {
+                    ui.add_space(10.0);
+                    let cols = if ui.available_width() >= 560.0 { 2 } else { 1 };
+                    let mut pick = None;
+                    let mut choice = |ui: &mut egui::Ui, id: &str, title: &str, desc: &str, btn: &str, kind: Kind, value: bool| {
+                        let r = Frame::new()
+                            .fill(BASE.gamma_multiply(0.6))
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(title).font(semi(14.5)).color(TEXT));
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(desc).size(13.5).color(DIM));
+                                ui.add_space(8.0);
+                                if button(ui, btn, kind).clicked() {
+                                    pick = Some(value);
+                                }
+                            });
+                        let _ = id;
+                        bevel(ui.painter(), r.response.rect.shrink(1.5), 7.5, Color32::from_white_alpha(18), Color32::from_black_alpha(80));
+                    };
+                    let a_title = "Non, c'est un autre compte";
+                    let a_desc = format!(
+                        "{vname} va se fermer puis se rouvrir sur l'écran de connexion. \
+                         Le compte actuel reste sauvegardé ici, il n'est pas supprimé."
+                    );
+                    let b_title = "Oui, il est déjà connecté";
+                    let b_desc = format!("Pas besoin de toucher à {vname} : tu passes directement au choix du nom.");
+                    if cols == 2 {
+                        ui.columns(2, |cs| {
+                            choice(&mut cs[0], "a", a_title, &a_desc, "Ouvrir l'écran de connexion", Kind::Primary, true);
+                            choice(&mut cs[1], "b", b_title, &b_desc, "Continuer", Kind::Ghost, false);
+                        });
+                    } else {
+                        choice(ui, "a", a_title, &a_desc, "Ouvrir l'écran de connexion", Kind::Primary, true);
+                        ui.add_space(6.0);
+                        choice(ui, "b", b_title, &b_desc, "Continuer", Kind::Ghost, false);
+                    }
+                    match pick {
+                        Some(true) => {
                             *action = Some(Action::NewAccount);
+                            self.login_opened = true;
                             self.add = AddStep::Name;
                             self.focus_name = true;
                         }
-                        if button(ui, "Déjà connecté : passer", Kind::Ghost).clicked() {
+                        Some(false) => {
+                            self.login_opened = false;
                             self.add = AddStep::Name;
                             self.focus_name = true;
                         }
+                        None => {}
+                    }
+                    ui.add_space(8.0);
+                    row_right(ui, |ui| {
                         if button(ui, "Annuler", Kind::Ghost).clicked() {
                             self.add = AddStep::Closed;
                         }
                     });
                 }
                 AddStep::Name => {
-                    ui.label(RichText::new(format!("Une fois connecté dans {vname}, donne-lui un nom et sauvegarde.")).color(MUTED));
+                    let text = if self.login_opened {
+                        format!(
+                            "Connecte-toi au nouveau compte dans la fenêtre de {vname} qui vient de s'ouvrir. \
+                             Coche bien « Rester connecté », sinon la sauvegarde ne marchera pas.\n\
+                             Une fois connecté, reviens ici, choisis un nom et clique sur « Sauvegarder »."
+                        )
+                    } else {
+                        format!(
+                            "Choisis un nom pour le compte connecté en ce moment dans {vname}, \
+                             puis clique sur « Sauvegarder ». Ce nom sert seulement à le reconnaître ici."
+                        )
+                    };
+                    ui.label(RichText::new(text).color(MUTED));
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         let edit = ui.add(
@@ -696,6 +752,9 @@ impl App {
                         if ui.add_enabled_ui(can, |ui| button(ui, "Sauvegarder", Kind::Primary)).inner.clicked() || (enter && can) {
                             *action = Some(Action::Save(name));
                             self.add = AddStep::Closed;
+                        }
+                        if button(ui, "Retour", Kind::Ghost).clicked() {
+                            self.add = AddStep::Intro;
                         }
                         if button(ui, "Annuler", Kind::Ghost).clicked() {
                             self.add = AddStep::Closed;
