@@ -176,14 +176,31 @@ mod imp {
 
 /// Ouvre une nouvelle fenêtre Roblox connectée au profil `name`, sans fermer
 /// celle déjà ouverte.
-pub fn open_extra_window(store: &crate::store::Store, name: &str) -> Result<(), String> {
+pub fn open_extra_window(store: &crate::store::Store, name: &str) -> Result<bool, String> {
     log::line(format!("=== ROBLOX : nouvelle fenêtre « {name} » ==="));
-    let running = !crate::process::which_running(&["RobloxPlayerBeta.exe"]).is_empty();
-    if !hold_singleton() && running {
-        return Err(crate::tf!(
-            "Roblox is holding its \"single window\" lock. Close every Roblox window once (keep AccountSwitcher open), then retry.",
-            "Roblox garde son verrou « une seule fenêtre ». Ferme toutes les fenêtres Roblox une fois (en laissant AccountSwitcher ouvert), puis réessaie."
-        ));
+    let mut restarted = false;
+    if !hold_singleton() {
+        // Un Roblox (souvent un processus resté en arrière-plan après avoir
+        // fermé la fenêtre) garde le verrou. On ferme Roblox une seule fois,
+        // puis l'appli garde le verrou tant qu'elle est ouverte.
+        log::line(format!("  processus Roblox : {:?}", crate::process::which_running(Roblox.processes())));
+        log::line("  fermeture de Roblox pour reprendre le verrou…");
+        crate::process::kill_all(Roblox.processes());
+        let mut ok = false;
+        for _ in 0..20 {
+            if hold_singleton() {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        if !ok {
+            return Err(crate::tf!(
+                "Roblox is still holding its \"single window\" lock. Restart your PC, open AccountSwitcher, then retry.",
+                "Roblox garde encore son verrou « une seule fenêtre ». Redémarre ton PC, ouvre AccountSwitcher, puis réessaie."
+            ));
+        }
+        restarted = true;
     }
     let file = store.saved_file("roblox", name, "RobloxCookies.dat").map_err(|e| e.to_string())?;
     let cookie = security_cookie(&file).ok_or_else(|| {
@@ -202,7 +219,7 @@ pub fn open_extra_window(store: &crate::store::Store, name: &str) -> Result<(), 
     // Ne pas écrire le ticket dans le log.
     log::line("  lancement de roblox-player (ticket masqué)");
     crate::process::launch_quiet(&uri).map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(restarted)
 }
 
 /// Extrait la valeur `.ROBLOSECURITY` d'un RobloxCookies.dat sauvegardé.

@@ -126,8 +126,14 @@ impl Action {
                     Ok(tf!("\"{n}\" deleted.", "« {n} » supprimé."))
                 }
                 Action::RobloxWindow(n) => {
-                    switcher_core::providers::roblox::open_extra_window(&store, &n)?;
-                    Ok(tf!("Roblox: new session opening for \"{n}\".", "Roblox : nouvelle session en cours d'ouverture pour « {n} »."))
+                    if switcher_core::providers::roblox::open_extra_window(&store, &n)? {
+                        Ok(tf!(
+                            "Roblox had to restart once to allow several sessions. Opening \"{n}\"; the next ones will open alongside.",
+                            "Roblox a dû redémarrer une fois pour autoriser plusieurs sessions. Ouverture de « {n} » ; les suivantes s'ouvriront à côté."
+                        ))
+                    } else {
+                        Ok(tf!("Roblox: new session opening for \"{n}\".", "Roblox : nouvelle session en cours d'ouverture pour « {n} »."))
+                    }
                 }
             }
         })();
