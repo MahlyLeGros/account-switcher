@@ -10,7 +10,7 @@ mod ubisoft;
 
 use std::path::PathBuf;
 
-pub use epic::{session_fingerprint, Epic};
+pub use epic::{is_new_launcher as epic_is_new_launcher, session_fingerprint, Epic};
 pub use battlenet::BattleNet;
 pub use riot::{riot_structure_log, Riot};
 pub use roblox::Roblox;
@@ -55,6 +55,17 @@ pub trait Provider {
     /// launcher s'ouvre sur l'écran de connexion et les jetons des autres
     /// comptes restent valides.
     fn clear_session(&self) -> crate::Result<()>;
+    /// Appelé juste avant de copier les fichiers de session dans un profil
+    /// (pour préparer une session qui n'est pas un simple fichier).
+    fn before_save(&self) -> crate::Result<()> {
+        Ok(())
+    }
+    /// Appelé après la copie (réussie ou non) : nettoie ce que `before_save` a préparé.
+    fn after_save(&self) {}
+    /// Appelé après la restauration des fichiers d'un profil, launcher fermé.
+    fn after_restore(&self) -> crate::Result<()> {
+        Ok(())
+    }
     /// Cible à lancer après la bascule (URI ou exécutable) et ses arguments.
     fn launch_target(&self) -> (String, Vec<String>);
 

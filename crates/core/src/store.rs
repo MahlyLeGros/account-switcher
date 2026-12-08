@@ -158,11 +158,11 @@ impl Store {
             log::tree(&d, 0);
         }
         if provider.id() == "epic" {
-            for it in provider.session_items().unwrap_or_default() {
+            for it in provider.session_items().unwrap_or_default().iter().filter(|it| it.key.ends_with(".ini")) {
                 log::line(format!("live {} : {}", it.key, providers::session_fingerprint(&it.path)));
             }
             for name in self.list("epic").unwrap_or_default() {
-                for it in provider.session_items().unwrap_or_default() {
+                for it in provider.session_items().unwrap_or_default().iter().filter(|it| it.key.ends_with(".ini")) {
                     let f = self.profile_dir("epic", &name).join(it.key);
                     if f.exists() {
                         log::line(format!("profil {name}/{} : {}", it.key, providers::session_fingerprint(&f)));
@@ -202,6 +202,13 @@ impl Store {
             self.set_current(provider.id(), Some(name))?;
             return Ok(());
         }
+        provider.before_save()?;
+        let r = self.save_files(provider, name);
+        provider.after_save();
+        r
+    }
+
+    fn save_files(&self, provider: &dyn Provider, name: &str) -> Result<()> {
         let items = provider.session_items()?;
         for it in &items {
             log::line(format!("  source : {}", log::describe(&it.path)));
@@ -265,10 +272,16 @@ impl Store {
             return Ok(());
         }
         let dest = self.profile_dir(provider.id(), &cur);
-        for it in provider.session_items()?.iter().filter(|it| it.path.exists()) {
-            remove_stored(&dest, it.key)?;
-            save_encrypted(&it.path, &dest.join(it.key))?;
-        }
+        provider.before_save()?;
+        let r = (|| -> Result<()> {
+            for it in provider.session_items()?.iter().filter(|it| it.path.exists()) {
+                remove_stored(&dest, it.key)?;
+                save_encrypted(&it.path, &dest.join(it.key))?;
+            }
+            Ok(())
+        })();
+        provider.after_save();
+        r?;
         log::line(format!("  profil « {cur} » mis à jour avec la session actuelle"));
         Ok(())
     }
@@ -320,7 +333,9 @@ impl Store {
             return Ok(());
         }
         let items = provider.session_items()?;
-        if !items.iter().any(|it| stored(&src, it.key).exists()) {
+        if !items.iter().any(|it| stored(&src, it.key).exists())
+            || items.iter().any(|it| it.required && !stored(&src, it.key).exists())
+        {
             return Err(Error::OutdatedProfile(name.into()));
         }
         log::line("  fermeture du launcher…");
@@ -343,6 +358,7 @@ impl Store {
             restore_decrypted(&saved, &it.path)?;
             log::line(format!("  après : {}", log::describe(&it.path)));
         }
+        provider.after_restore()?;
         self.set_current(provider.id(), Some(name))?;
         let (target, args) = provider.launch_target();
         process::launch(&target, &args)?;

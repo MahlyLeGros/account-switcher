@@ -12,6 +12,7 @@ pub mod log;
 pub mod process;
 pub mod providers;
 pub mod store;
+pub mod wincred;
 
 pub use error::{Error, Result};
 pub use providers::{all_providers, Provider, SessionItem};
