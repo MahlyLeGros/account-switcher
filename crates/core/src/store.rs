@@ -471,6 +471,16 @@ impl Store {
         Ok(())
     }
 
+    /// Vérifier les mises à jour sur GitHub (activé par défaut).
+    pub fn update_check(&self) -> bool {
+        fs::read_to_string(self.root.join(UPDATE_FILE)).map(|s| s.trim() != "0").unwrap_or(true)
+    }
+
+    pub fn set_update_check(&self, on: bool) -> Result<()> {
+        fs::write(self.root.join(UPDATE_FILE), if on { "1" } else { "0" })?;
+        Ok(())
+    }
+
     pub fn keep_unlocked(&self) -> bool {
         fs::read_to_string(self.root.join(KEEP_FILE)).map(|s| s.trim() == "1").unwrap_or(false)
     }
@@ -610,6 +620,7 @@ const ENC_EXT: &str = "dpapi";
 const PASSWORD_FILE: &str = "password.json";
 const KEEP_FILE: &str = "keep_unlocked.txt";
 const LOG_FILE: &str = "diagnostic_log.txt";
+const UPDATE_FILE: &str = "update_check.txt";
 const SESSION_FILE: &str = "session.dpapi";
 const PASSWORD_CHECK: &[u8] = b"AccountSwitcher password check";
 

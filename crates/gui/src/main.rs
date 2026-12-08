@@ -52,6 +52,8 @@ fn main() -> eframe::Result {
     if let Some(code) = helper_mode() {
         std::process::exit(code);
     }
+    // Supprime l'ancienne version laissée par une mise à jour.
+    switcher_core::update::cleanup();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Account Switcher")
@@ -67,7 +69,7 @@ fn main() -> eframe::Result {
         vsync: true,
         ..Default::default()
     };
-    eframe::run_native(
+    let r = eframe::run_native(
         "Account Switcher",
         options,
         Box::new(|cc| {
@@ -77,7 +79,10 @@ fn main() -> eframe::Result {
             switcher_core::providers::roblox::hold_singleton();
             Ok(Box::new(App::new(&cc.egui_ctx)))
         }),
-    )
+    );
+    // Mise à jour : la nouvelle version démarre une fois cette fenêtre fermée.
+    switcher_core::update::relaunch_pending();
+    r
 }
 
 /// Une action lancée depuis l'interface, exécutée dans un thread à part

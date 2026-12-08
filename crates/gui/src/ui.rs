@@ -14,6 +14,9 @@ use switcher_core::{all_providers, lang::t as tr, tf, Store};
 
 use crate::Action;
 
+#[path = "update_ui.rs"]
+mod update_ui;
+
 // ---------- Palette (sombre, accent vert) ----------
 const BASE: Color32 = Color32::from_rgb(12, 12, 14);
 const SURFACE: Color32 = Color32::from_rgb(26, 26, 27);
@@ -115,6 +118,8 @@ pub struct App {
     /// « Rester connecté » : pas de mot de passe avant le redémarrage du PC.
     keep: bool,
     last_input: Instant,
+    /// Mises à jour (vérification GitHub, écran de mise à jour).
+    upd: update_ui::Updater,
 }
 
 impl App {
@@ -207,6 +212,7 @@ impl App {
             rm_err: None,
             keep: false,
             last_input: now,
+            upd: update_ui::Updater::new(),
         };
         if let Ok(store) = Store::open_default() {
             app.has_pw = store.has_password();
@@ -299,7 +305,7 @@ impl App {
     }
 
     fn navigate(&mut self, nav: Nav) {
-        if self.locked {
+        if self.locked || self.upd.active() {
             return;
         }
         self.security = false;
@@ -323,6 +329,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        self.update_tick(ctx);
         let busy = self.busy.is_some();
         let mut action: Option<Action> = None;
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -342,17 +349,19 @@ impl eframe::App for App {
         }
         let page = (
             self.picker,
-            if self.locked { Some(usize::MAX) } else if self.security { Some(usize::MAX - 1) } else { self.selected },
+            if self.upd.active() { Some(usize::MAX - 2) } else if self.locked { Some(usize::MAX) } else if self.security { Some(usize::MAX - 1) } else { self.selected },
         );
         if page != self.page {
             self.page = page;
             self.page_at = Instant::now();
         }
 
-        if let Some(nav) = self.title_bar(ctx, busy) {
+        let updating = self.upd.active();
+        if let Some(nav) = self.title_bar(ctx, busy || updating) {
             self.navigate(nav);
         }
         self.toast(ctx);
+        self.update_notice(ctx);
 
         // ---------- Contenu ----------
         egui::CentralPanel::default()
@@ -364,6 +373,10 @@ impl eframe::App for App {
                 let t = progress(ctx, self.page_at, 0.0, PAGE);
                 ui.multiply_opacity(t);
                 ui.with_visual_transform(TSTransform::from_translation(Vec2::new(0.0, (1.0 - t) * 14.0)), |ui| {
+                    if self.upd.active() {
+                        self.update_view(ui);
+                        return;
+                    }
                     if self.locked {
                         self.lock_view(ui);
                         return;
@@ -529,6 +542,7 @@ impl App {
                 let lang_r = pin_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
 
                 let lock_r = lang_r;
+                let right_edge = if self.upd.available.is_some() && !self.locked { lock_r.left() - wb.x - 2.0 } else { lock_r.left() };
                 if !self.locked {
                     // Paramètres (langue, mot de passe).
                     let resp = window_button(ui, lock_r, "win-settings", tr("Settings", "Paramètres"), false);
@@ -548,6 +562,9 @@ impl App {
                         self.add = AddStep::Closed;
                         self.confirm_delete = None;
                     }
+
+                    let upd_r = lock_r.translate(Vec2::new(-wb.x - 2.0, 0.0));
+                    self.update_button(ui, upd_r);
 
                     let resp = window_button(ui, pin_r, "win-pin", if self.pinned { tr("Stop keeping on top", "Ne plus garder au premier plan") } else { tr("Keep on top", "Garder au premier plan") }, false);
                     let on = hover_t(ctx, Id::new("pin-on"), self.pinned);
@@ -584,7 +601,7 @@ impl App {
                 let left = bar.center().x - w / 2.0;
                 // Ne pas chevaucher les onglets si la fenêtre est étroite.
                 let left = left.max(x + 12.0);
-                if !self.locked && left + w < lock_r.left() - 8.0 {
+                if !self.locked && left + w < right_edge - 8.0 {
                     p.image(self.logo.id(), Rect::from_min_size(Pos2::new(left, cy - 11.0), Vec2::splat(22.0)), uv(), Color32::WHITE);
                     text_mid(&p, Pos2::new(left + 30.0 + galley.size().x / 2.0, cy), "AccountSwitcher", heavy(16.5), MUTED);
                 }
@@ -784,7 +801,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new(tr("Settings", "Paramètres")).font(heavy(21.0)).color(TEXT));
-                ui.label(RichText::new(tr("Language and password.", "Langue et mot de passe.")).size(13.5).color(DIM));
+                ui.label(RichText::new(tr("Language, updates and password.", "Langue, mises à jour et mot de passe.")).size(13.5).color(DIM));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, tr("Close", "Fermer"), Kind::Ghost).clicked() {
@@ -816,6 +833,8 @@ impl App {
                 });
             });
         });
+        ui.add_space(12.0);
+        self.update_card(ui, busy);
         ui.add_space(12.0);
         if !self.has_pw && !self.pw_setup {
             card(ui, Id::new("pw-off"), false, |ui| {

@@ -12,6 +12,7 @@ pub mod log;
 pub mod process;
 pub mod providers;
 pub mod store;
+pub mod update;
 pub mod wincred;
 
 pub use error::{Error, Result};
