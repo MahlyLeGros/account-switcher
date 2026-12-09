@@ -142,6 +142,43 @@ fn uptime_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Identifiant de l'ouverture de session Windows en cours (LUID du jeton).
+/// Avec le « Démarrage rapide » de Windows, « Arrêter » met le noyau en
+/// veille prolongée : l'heure de démarrage ne change pas, mais l'utilisateur
+/// est bien déconnecté, donc la prochaine ouverture de session a un autre
+/// identifiant. C'est ce qui permet de redemander le mot de passe.
+#[cfg(windows)]
+pub fn logon_id() -> u64 {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenStatistics, TOKEN_QUERY, TOKEN_STATISTICS};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return 0;
+        }
+        let mut stats: TOKEN_STATISTICS = std::mem::zeroed();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenStatistics,
+            &mut stats as *mut _ as *mut _,
+            std::mem::size_of::<TOKEN_STATISTICS>() as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        if ok == 0 {
+            return 0;
+        }
+        ((stats.AuthenticationId.HighPart as u32 as u64) << 32) | stats.AuthenticationId.LowPart as u64
+    }
+}
+
+#[cfg(not(windows))]
+pub fn logon_id() -> u64 {
+    std::fs::read_to_string("/proc/self/sessionid").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+}
+
 pub fn random_bytes(n: usize) -> io::Result<Vec<u8>> {
     let mut v = vec![0u8; n];
     getrandom::getrandom(&mut v).map_err(|e| io::Error::other(e.to_string()))?;

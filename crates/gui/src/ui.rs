@@ -115,7 +115,7 @@ pub struct App {
     pw_old: String,
     pw_rm: String,
     rm_err: Option<String>,
-    /// « Rester connecté » : pas de mot de passe avant le redémarrage du PC.
+    /// « Rester connecté » : pas de mot de passe avant l'arrêt, le redémarrage du PC ou la déconnexion.
     keep: bool,
     last_input: Instant,
     /// Mises à jour (vérification GitHub, écran de mise à jour).
@@ -769,7 +769,7 @@ impl App {
             let mut keep = self.keep;
             let cb = ui
                 .checkbox(&mut keep, RichText::new(tr("Stay signed in", "Rester connecté")).size(13.5).color(MUTED))
-                .on_hover_text(tr("Don't ask for the password again until the PC restarts.", "Ne plus demander le mot de passe jusqu'au redémarrage du PC."));
+                .on_hover_text(tr("Don't ask for the password again until the PC shuts down, restarts or you sign out of Windows.", "Ne plus demander le mot de passe jusqu'à l'arrêt ou au redémarrage du PC, ou la déconnexion de Windows."));
             if cb.changed() {
                 self.set_keep(keep);
             }
@@ -933,8 +933,8 @@ impl App {
                         ui.label(RichText::new(tr("Stay signed in", "Rester connecté")).font(semi(16.5)).color(TEXT));
                         ui.label(
                             RichText::new(tr(
-                                "Don't ask for the password again until the PC restarts.",
-                                "Ne plus demander le mot de passe jusqu'au redémarrage du PC.",
+                                "Don't ask for the password again until the PC shuts down, restarts or you sign out of Windows.",
+                                "Ne plus demander le mot de passe jusqu'à l'arrêt ou au redémarrage du PC, ou la déconnexion de Windows.",
                             ))
                             .size(13.5)
                             .color(DIM),

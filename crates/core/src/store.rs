@@ -495,14 +495,16 @@ impl Store {
         Ok(())
     }
 
-    /// Garde la clé (chiffrée avec DPAPI, liée au démarrage actuel du PC)
-    /// pour ne pas redemander le mot de passe avant le prochain redémarrage.
+    /// Garde la clé (chiffrée avec DPAPI, liée au démarrage actuel du PC et à
+    /// l'ouverture de session Windows en cours) pour ne pas redemander le mot
+    /// de passe avant le prochain arrêt, redémarrage ou déconnexion.
     pub fn save_session(&self) {
         if !self.keep_unlocked() || !self.has_password() {
             return;
         }
         let Some(k) = crypto::current_key() else { return };
         let mut blob = crypto::boot_time().to_le_bytes().to_vec();
+        blob.extend_from_slice(&crypto::logon_id().to_le_bytes());
         blob.extend_from_slice(&k);
         match crypto::protect_local(&blob) {
             Ok(enc) => {
@@ -528,7 +530,9 @@ impl Store {
         }
         let ok = (|| {
             let blob = crypto::unprotect_local(&fs::read(self.root.join(SESSION_FILE)).ok()?).ok()?;
-            if blob.len() != 40 {
+            // 48 octets : démarrage (8) + session Windows (8) + clé (32).
+            // L'ancien format (40, sans session Windows) est refusé.
+            if blob.len() != 48 {
                 return None;
             }
             let boot = u64::from_le_bytes(blob[..8].try_into().ok()?);
@@ -537,7 +541,12 @@ impl Store {
                 log::line("session : le PC a redémarré, mot de passe demandé");
                 return None;
             }
-            let key: [u8; 32] = blob[8..].try_into().ok()?;
+            let logon = u64::from_le_bytes(blob[8..16].try_into().ok()?);
+            if logon != crypto::logon_id() {
+                log::line("session : nouvelle ouverture de session Windows (arrêt ou déconnexion), mot de passe demandé");
+                return None;
+            }
+            let key: [u8; 32] = blob[16..].try_into().ok()?;
             let v: serde_json::Value = serde_json::from_slice(&fs::read(self.root.join(PASSWORD_FILE)).ok()?).ok()?;
             let check = from_hex(v.get("check")?.as_str()?)?;
             (crypto::open(&key, &check).ok()?.as_slice() == PASSWORD_CHECK).then_some(key)
@@ -545,7 +554,7 @@ impl Store {
         match ok {
             Some(key) => {
                 crypto::set_key(Some(key));
-                log::line("session : déverrouillé sans mot de passe (même démarrage du PC)");
+                log::line("session : déverrouillé sans mot de passe (même session Windows)");
                 true
             }
             None => {
