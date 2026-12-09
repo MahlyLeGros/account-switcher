@@ -695,7 +695,7 @@ impl App {
     fn lock_view(&mut self, ui: &mut egui::Ui) {
         ui.add_space(10.0);
         let scroll_top = ui.cursor().top();
-        let out = egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.lock_card(ui));
+        let out = scroll(ui, |ui| self.lock_card(ui));
         self.fit_bottom = Some(scroll_top + out.content_size.y);
     }
 
@@ -814,7 +814,7 @@ impl App {
         });
         ui.add_space(14.0);
         let scroll_top = ui.cursor().top();
-        let out = egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.settings_cards(ui, busy));
+        let out = scroll(ui, |ui| self.settings_cards(ui, busy));
         self.fit_bottom = Some(scroll_top + out.content_size.y);
     }
 
@@ -1057,7 +1057,7 @@ impl App {
 
         ui.add_enabled_ui(!busy, |ui| {
             let scroll_top = ui.cursor().top();
-            let out = egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            let out = scroll(ui, |ui| {
                 // Assistant d'ajout (apparaît en fondu).
                 if self.add != AddStep::Closed {
                     let t = ctx.animate_bool_with_time_and_easing(Id::new(("add-open", self.add as u8)), true, 0.25, easing::cubic_out);
@@ -1360,7 +1360,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let elapsed = self.page_at.elapsed().as_secs_f32();
         let scroll_top = ui.cursor().top();
-        let out = egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+        let out = scroll(ui, |ui| {
             let gap = 12.0;
             let avail = ui.available_width();
             let cols = if avail >= 620.0 { 2 } else { 1 };
@@ -1465,6 +1465,74 @@ fn tween(ctx: &egui::Context, id: Id, target: f32, dur: f32) -> f32 {
     v
 }
 
+/// Zone défilante avec une barre maison : fine pastille grise dans la marge
+/// droite, qui s'élargit au survol et passe au vert quand on la tire. La
+/// barre d'egui est masquée. On peut tirer la pastille ou cliquer dans le rail.
+fn scroll<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let mut out = egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, add);
+    let view = out.inner_rect;
+    let content = out.content_size.y;
+    let ctx = ui.ctx().clone();
+    let id = out.id.with("bar");
+    let overflow = content - view.height();
+    // Visible seulement s'il y a vraiment quelque chose à faire défiler.
+    let shown = ctx.animate_bool_with_time_and_easing(id.with("shown"), overflow > 1.0, PAGE, easing::cubic_out);
+    if shown <= 0.0 || overflow <= 0.0 {
+        return out;
+    }
+    // Le rail est dans la marge droite du panneau (18 px).
+    let rail = Rect::from_min_max(Pos2::new(view.right() + 4.0, view.top() + 2.0), Pos2::new(view.right() + 16.0, view.bottom() - 2.0));
+    let thumb_h = (rail.height() * view.height() / content).clamp(36.0, rail.height());
+    let travel = rail.height() - thumb_h;
+    let frac = (out.state.offset.y / overflow).clamp(0.0, 1.0);
+    let resp = ui.interact(rail, id, egui::Sense::click_and_drag());
+    let thumb_at = |f: f32| Rect::from_min_size(Pos2::new(rail.left(), rail.top() + travel * f), Vec2::new(rail.width(), thumb_h));
+    let thumb = thumb_at(frac);
+    // Tirer : la pastille suit le pointeur. Clic dans le rail : saut centré.
+    let grab_id = id.with("grab");
+    if resp.drag_started() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let grab = if thumb.contains(p) { p.y - thumb.top() } else { thumb_h / 2.0 };
+            ctx.data_mut(|d| d.insert_temp(grab_id, grab));
+        }
+    }
+    if resp.dragged() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let grab: f32 = ctx.data(|d| d.get_temp(grab_id)).unwrap_or(thumb_h / 2.0);
+            let f = if travel > 0.0 { ((p.y - grab - rail.top()) / travel).clamp(0.0, 1.0) } else { 0.0 };
+            out.state.offset.y = f * overflow;
+            out.state.store(&ctx, out.id);
+            ctx.request_repaint();
+        }
+    }
+    let dragging = resp.dragged();
+    let hot = hover_t(&ctx, id, resp.hovered() || dragging || ui.rect_contains_pointer(view));
+    let drag_t = hover_t(&ctx, id.with("drag"), dragging);
+    // Position adoucie pour que la pastille glisse même pendant la molette.
+    let exact = thumb_at((out.state.offset.y / overflow).clamp(0.0, 1.0)).top();
+    let eased = tween(&ctx, id.with("y"), exact, 0.12);
+    let y = if dragging { exact } else { eased };
+    let w = 4.0 + 3.0 * hot.max(drag_t);
+    let r = Rect::from_min_size(Pos2::new(rail.center().x - w / 2.0, y), Vec2::new(w, thumb_h));
+    let base = mix(BORDER, BORDER_FOCUS, hot);
+    let color = mix(base, ACCENT, drag_t).gamma_multiply(shown * ui.opacity());
+    let painter = ctx.layer_painter(ui.layer_id());
+    // Rail très discret, visible au survol.
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(r.left(), rail.top()), Pos2::new(r.right(), rail.bottom())),
+        CornerRadius::same(4),
+        SURFACE.gamma_multiply(hot * shown * ui.opacity()),
+    );
+    painter.rect_filled(r, CornerRadius::same(4), color);
+    if resp.hovered() || dragging {
+        ctx.set_cursor_icon(egui::CursorIcon::Default);
+    }
+    out
+}
+
 /// Ajuste en douceur la hauteur de la fenêtre à son contenu (la largeur
 /// reste libre). Sans effet quand la fenêtre est agrandie.
 fn fit_window(ctx: &egui::Context, wanted: f32) {
@@ -1472,7 +1540,8 @@ fn fit_window(ctx: &egui::Context, wanted: f32) {
     if maximized {
         return;
     }
-    let max = monitor.map_or(900.0, |m| m.y * 0.9);
+    // Plafond : au-delà, la page défile (barre maison, voir `scroll`).
+    let max = monitor.map_or(720.0, |m| (m.y * 0.8).min(720.0));
     let target = wanted.round().clamp(240.0, max);
     let h = tween(ctx, Id::new("window-height"), target, 0.28).round();
     let screen = ctx.screen_rect();
