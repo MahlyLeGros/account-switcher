@@ -8,12 +8,18 @@ use std::path::Path;
 pub fn exe_icon_rgba(exe: &Path, size: i32) -> Option<Vec<u8>> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        DIB_RGB_COLORS,
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, DIB_RGB_COLORS,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO,
+    };
 
-    let wide: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = exe
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
         let mut hicon: HICON = std::ptr::null_mut();
         let mut id: u32 = 0;
@@ -35,7 +41,15 @@ pub fn exe_icon_rgba(exe: &Path, size: i32) -> Option<Vec<u8>> {
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
         let mut buf = vec![0u8; (size * size * 4) as usize];
-        let lines = GetDIBits(dc, info.hbmColor, 0, size as u32, buf.as_mut_ptr().cast(), &mut bmi, DIB_RGB_COLORS);
+        let lines = GetDIBits(
+            dc,
+            info.hbmColor,
+            0,
+            size as u32,
+            buf.as_mut_ptr().cast(),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
         DeleteDC(dc);
         if !info.hbmColor.is_null() {
             DeleteObject(info.hbmColor);

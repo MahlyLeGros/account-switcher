@@ -6,3 +6,7 @@ profiles/
 current/
 *.ini
 *.yaml
+*.dpapi
+*.dat
+__pycache__/
+*.pyc

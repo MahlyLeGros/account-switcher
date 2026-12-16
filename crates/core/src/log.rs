@@ -1,61 +1,32 @@
-//! Journal texte `log.txt`, écrit à côté de l'exécutable.
-//! On n'y écrit jamais le contenu des fichiers de session (jetons), seulement
-//! les chemins, tailles, dates et erreurs.
+//! Diagnostic manuel. Conserver au maximum deux rapports agrégés par utilisateur.
+use crate::{all_providers, files, process, Result, Store};
+use std::{fs, path::PathBuf};
 
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
-
-pub fn log_path() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("log.txt")))
-        .unwrap_or_else(|| PathBuf::from("log.txt"))
-}
-
-pub fn line(msg: impl AsRef<str>) {
-    let secs = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path()) {
-        let _ = writeln!(f, "[{secs}] {}", msg.as_ref());
+pub(crate) fn report(store: &Store) -> Result<PathBuf> {
+    let dir = dirs::data_local_dir()
+        .ok_or(crate::Error::NoDataDir)?
+        .join("AccountSwitcher")
+        .join("diagnostics");
+    files::mkdir(&dir)?;
+    let path = dir.join("diagnostic.txt");
+    files::check(&path)?;
+    let running = process::running_processes()?;
+    let mut text = format!("Account Switcher {}\n", env!("CARGO_PKG_VERSION"));
+    for p in all_providers() {
+        let active = p
+            .processes()
+            .iter()
+            .any(|name| process::contains(&running, name));
+        let count = store.list(p.id())?.len();
+        text.push_str(&format!(
+            "{} | profils={} | processus={active}\n",
+            p.id(),
+            count
+        ));
     }
-}
-
-/// Décrit un chemin : existe ? fichier/dossier, taille, date de modif.
-pub fn describe(path: &Path) -> String {
-    match std::fs::metadata(path) {
-        Err(e) => format!("{} -> ABSENT ({e})", path.display()),
-        Ok(m) => {
-            let age = m
-                .modified()
-                .ok()
-                .and_then(|t| SystemTime::now().duration_since(t).ok())
-                .map(|d| format!("modifié il y a {}s", d.as_secs()))
-                .unwrap_or_default();
-            if m.is_dir() {
-                let n = std::fs::read_dir(path).map(|r| r.count()).unwrap_or(0);
-                format!("{} -> dossier, {n} éléments, {age}", path.display())
-            } else {
-                format!("{} -> fichier, {} octets, {age}", path.display(), m.len())
-            }
-        }
+    if path.try_exists()? && fs::metadata(&path)?.len() <= 8192 {
+        files::write(&dir.join("precedent.txt"), fs::read(&path)?)?;
     }
-}
-
-/// Liste récursivement un dossier (noms + tailles), pour le diagnostic.
-pub fn tree(path: &Path, depth: usize) {
-    if depth > 3 {
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(path) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        line(format!("{}  {}", "  ".repeat(depth + 1), describe(&p)));
-        if p.is_dir() {
-            tree(&p, depth + 1);
-        }
-    }
+    files::write(&path, text)?;
+    Ok(path)
 }

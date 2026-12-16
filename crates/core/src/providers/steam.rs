@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
-use super::{mask, Provider, SessionItem};
-use crate::{log, process};
-
+use super::{Provider, SessionItem};
+use crate::{files, process};
 const REG_KEY: &str = r"HKCU\Software\Valve\Steam";
 
 /// Steam garde lui-même plusieurs comptes en mémoire (« se souvenir de
@@ -23,10 +22,6 @@ impl Provider for Steam {
 
     fn session_items(&self) -> crate::Result<Vec<SessionItem>> {
         Ok(vec![])
-    }
-
-    fn diagnostic_dirs(&self) -> Vec<PathBuf> {
-        vec![]
     }
 
     fn processes(&self) -> &'static [&'static str] {
@@ -51,7 +46,6 @@ impl Provider for Steam {
     fn clear_session(&self) -> crate::Result<()> {
         // Steam s'ouvre alors sur sa liste de comptes, avec « Ajouter un compte ».
         process::reg_set(REG_KEY, "AutoLoginUser", "REG_SZ", "")?;
-        log::line("  steam : AutoLoginUser vidé, Steam affichera le choix du compte");
         Ok(())
     }
 
@@ -65,36 +59,23 @@ impl Provider for Steam {
 
     fn select_account(&self, account: &str) -> crate::Result<()> {
         let path = login_users().ok_or_else(|| crate::Error::AccountForgotten("Steam".into()))?;
+        files::check(&path)?;
         let text = std::fs::read_to_string(&path)?;
         let Some(updated) = make_most_recent(&text, account) else {
-            log::line(format!("  steam : {} absent de loginusers.vdf", mask(account)));
             return Err(crate::Error::AccountForgotten("Steam".into()));
         };
-        std::fs::write(&path, updated)?;
-        process::reg_set(REG_KEY, "AutoLoginUser", "REG_SZ", account)?;
-        process::reg_set(REG_KEY, "RememberPassword", "REG_DWORD", "1")?;
-        log::line(format!("  steam : compte {} choisi pour le prochain démarrage", mask(account)));
-        Ok(())
-    }
-
-    fn diagnose_extra(&self) {
-        log::line(format!("steam : exe = {:?}", steam_exe()));
-        log::line(format!("steam : compte auto = {:?}", self.remembered_account().map(|a| mask(&a))));
-        match login_users().and_then(|p| std::fs::read_to_string(p).ok()) {
-            Some(text) => {
-                for u in parse_users(&text) {
-                    let get = |k: &str| u.1.iter().find(|(kk, _)| kk.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str()).unwrap_or("-");
-                    log::line(format!(
-                        "  compte mémorisé {} : RememberPassword={} MostRecent={} AllowAutoLogin={}",
-                        mask(get("AccountName")),
-                        get("RememberPassword"),
-                        get("MostRecent"),
-                        get("AllowAutoLogin")
-                    ));
-                }
-            }
-            None => log::line("steam : loginusers.vdf introuvable"),
+        let auto = auto_login_allowed(&text, account);
+        files::write(&path, updated)?;
+        if let Err(err) = process::reg_set(
+            REG_KEY,
+            "AutoLoginUser",
+            "REG_SZ",
+            if auto { account } else { "" },
+        ) {
+            files::write(&path, text)?;
+            return Err(err.into());
         }
+        Ok(())
     }
 }
 
@@ -102,15 +83,21 @@ fn steam_dir() -> Option<PathBuf> {
     process::reg_query(REG_KEY, "SteamPath")
         .map(|p| PathBuf::from(p.replace('/', "\\")))
         .filter(|p| p.exists())
-        .or_else(|| super::find_program(&["Steam\\steam.exe"]).and_then(|p| p.parent().map(PathBuf::from)))
+        .or_else(|| {
+            super::find_program(&["Steam\\steam.exe"]).and_then(|p| p.parent().map(PathBuf::from))
+        })
 }
 
 fn steam_exe() -> Option<PathBuf> {
-    steam_dir().map(|d| d.join("steam.exe")).filter(|p| p.exists())
+    steam_dir()
+        .map(|d| d.join("steam.exe"))
+        .filter(|p| p.exists())
 }
 
 fn login_users() -> Option<PathBuf> {
-    steam_dir().map(|d| d.join("config").join("loginusers.vdf")).filter(|p| p.exists())
+    steam_dir()
+        .map(|d| d.join("config").join("loginusers.vdf"))
+        .filter(|p| p.exists())
 }
 
 type User = (String, Vec<(String, String)>);
@@ -187,13 +174,21 @@ fn set(kv: &mut Vec<(String, String)>, key: &str, value: &str) {
         None => kv.push((key.to_string(), value.to_string())),
     }
 }
-
-/// Marque `account` comme compte le plus récent (et autorisé à se connecter
-/// tout seul), les autres non. None si Steam ne connaît pas ce compte.
+fn auto_login_allowed(text: &str, account: &str) -> bool {
+    parse_users(text).iter().any(|(_, kv)| {
+        let has = |key: &str, val: &str| {
+            kv.iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case(key) && v.eq_ignore_ascii_case(val))
+        };
+        has("AccountName", account) && !has("AllowAutoLogin", "0") && !has("RememberPassword", "0")
+    })
+}
+/// Seul le choix du compte change. Les préférences de mémorisation restent intactes.
 fn make_most_recent(text: &str, account: &str) -> Option<String> {
     let mut users = parse_users(text);
     let is_target = |kv: &Vec<(String, String)>| {
-        kv.iter().any(|(k, v)| k.eq_ignore_ascii_case("AccountName") && v.eq_ignore_ascii_case(account))
+        kv.iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("AccountName") && v.eq_ignore_ascii_case(account))
     };
     if !users.iter().any(|u| is_target(&u.1)) {
         return None;
@@ -201,8 +196,6 @@ fn make_most_recent(text: &str, account: &str) -> Option<String> {
     for (_, kv) in &mut users {
         if is_target(kv) {
             set(kv, "MostRecent", "1");
-            set(kv, "AllowAutoLogin", "1");
-            set(kv, "RememberPassword", "1");
         } else {
             set(kv, "MostRecent", "0");
         }
@@ -222,7 +215,8 @@ mod tests {
         let get = |i: usize, k: &str| users[i].1.iter().find(|(kk, _)| kk == k).unwrap().1.clone();
         assert_eq!(get(0, "MostRecent"), "0");
         assert_eq!(get(1, "MostRecent"), "1");
-        assert_eq!(get(1, "AllowAutoLogin"), "1");
+        assert_eq!(get(1, "AllowAutoLogin"), "0");
+        assert!(!super::auto_login_allowed(&out, "beta"));
         assert_eq!(get(0, "PersonaName"), "Alpha \\\"A\\\"");
         assert_eq!(get(0, "Timestamp"), "1700000000");
         assert!(super::make_most_recent(VDF, "inconnu").is_none());

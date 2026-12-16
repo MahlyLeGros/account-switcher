@@ -2,6 +2,12 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("le profil « {0} » existe déjà. Confirme son remplacement ou choisis un autre nom.")]
+    AlreadyExists(String),
+    #[error("le stockage est déjà utilisé, réessaie dans un instant")]
+    Busy,
+    #[error("sauvegarde incomplète, illisible ou incohérente. Aucune bascule effectuée.")]
+    InvalidSnapshot,
     #[error("launcher inconnu : {0}")]
     UnknownProvider(String),
     #[error("profil introuvable : {provider}/{name}")]
@@ -10,7 +16,7 @@ pub enum Error {
     SessionFileMissing(PathBuf),
     #[error("le profil « {0} » vient d'une ancienne version : connecte-toi sur ce compte et sauvegarde-le à nouveau")]
     OutdatedProfile(String),
-    #[error("{0} n'a pas pu être fermé (autorisation administrateur refusée ?). Rien n'a été modifié.")]
+    #[error("ferme {0} manuellement, puis réessaie. Aucune bascule effectuée.")]
     LauncherStillRunning(String),
     #[error("dossier de données introuvable sur ce système")]
     NoDataDir,

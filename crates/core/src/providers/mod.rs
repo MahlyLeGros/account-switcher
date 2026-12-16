@@ -9,9 +9,9 @@ mod ubisoft;
 
 use std::path::PathBuf;
 
-pub use epic::{session_fingerprint, Epic};
 pub use battlenet::BattleNet;
-pub use riot::{riot_structure_log, Riot};
+pub use epic::Epic;
+pub use riot::Riot;
 pub use steam::Steam;
 pub use ubisoft::Ubisoft;
 
@@ -30,29 +30,37 @@ pub trait Provider {
     fn display_name(&self) -> &'static str;
     /// Fichiers ou dossiers qui contiennent la session connectée.
     fn session_items(&self) -> crate::Result<Vec<SessionItem>>;
-    /// Dossiers à lister dans le journal pour le diagnostic.
-    fn diagnostic_dirs(&self) -> Vec<PathBuf>;
+    /// Chemins internes indispensables, y compris dans les sauvegardes historiques.
+    fn required_files(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Certaines préférences locales doivent survivre à l'absence d'une copie.
+    fn preserve_settings(&self) -> bool {
+        false
+    }
     /// Processus à fermer avant de toucher aux fichiers.
     fn processes(&self) -> &'static [&'static str];
     /// Exe du launcher installé, dont on affiche l'icône dans l'interface.
     fn icon_source(&self) -> Option<PathBuf> {
         None
     }
-    /// Vrai si le launcher tourne en administrateur : la bascule entière est
-    /// alors faite par une copie de l'appli lancée en admin (une seule
-    /// fenêtre UAC pour fermer, remplacer et relancer).
-    fn needs_admin(&self) -> bool {
-        false
+    /// Jeux à ne jamais interrompre pendant une bascule.
+    fn games(&self) -> &'static [&'static str] {
+        &[]
     }
     /// Vrai si les fichiers actuels contiennent une session connectée
     /// (on ne met jamais à jour un profil avec un état déconnecté).
     fn has_session(&self) -> bool {
         true
     }
-    /// Efface la session locale, SANS se déconnecter côté serveur : le
-    /// launcher s'ouvre sur l'écran de connexion et les jetons des autres
-    /// comptes restent valides.
-    fn clear_session(&self) -> crate::Result<()>;
+    /// Efface uniquement les données de connexion de la copie de travail.
+    fn prepare_login(&self, _staged: &std::path::Path) -> crate::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+    /// Pour les launchers qui gèrent leur propre liste de comptes.
+    fn clear_session(&self) -> crate::Result<()> {
+        Ok(())
+    }
     /// Cible à lancer après la bascule (URI ou exécutable) et ses arguments.
     fn launch_target(&self) -> (String, Vec<String>);
 
@@ -70,12 +78,16 @@ pub trait Provider {
     fn select_account(&self, _account: &str) -> crate::Result<()> {
         Ok(())
     }
-    /// Lignes de diagnostic propres au launcher (jamais de jeton ni d'e-mail en clair).
-    fn diagnose_extra(&self) {}
 }
 
 pub fn all_providers() -> Vec<Box<dyn Provider>> {
-    vec![Box::new(Epic), Box::new(Riot), Box::new(Steam), Box::new(BattleNet), Box::new(Ubisoft)]
+    vec![
+        Box::new(Epic),
+        Box::new(Riot),
+        Box::new(Steam),
+        Box::new(BattleNet),
+        Box::new(Ubisoft),
+    ]
 }
 
 pub fn find(id: &str) -> crate::Result<Box<dyn Provider>> {
@@ -99,12 +111,7 @@ pub(crate) fn find_program(rel: &[&str]) -> Option<PathBuf> {
     }
     roots.push(PathBuf::from(r"C:\Program Files (x86)"));
     roots.push(PathBuf::from(r"C:\Program Files"));
-    rel.iter().flat_map(|r| roots.iter().map(move |root| root.join(r))).find(|p| p.exists())
-}
-
-/// Masque un identifiant pour le journal : « ma***@gmail.com », « ab*** ».
-pub(crate) fn mask(id: &str) -> String {
-    let (user, domain) = id.split_once('@').map(|(u, d)| (u, format!("@{d}"))).unwrap_or((id, String::new()));
-    let keep: String = user.chars().take(2).collect();
-    format!("{keep}***{domain}")
+    rel.iter()
+        .flat_map(|r| roots.iter().map(move |root| root.join(r)))
+        .find(|p| p.exists())
 }

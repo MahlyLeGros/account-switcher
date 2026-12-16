@@ -7,10 +7,15 @@
 
 pub mod crypto;
 pub mod error;
+mod files;
 pub mod log;
 pub mod process;
 pub mod providers;
+#[cfg(all(test, windows))]
+mod regression;
+mod snapshot;
 pub mod store;
+mod transaction;
 
 pub use error::{Error, Result};
 pub use providers::{all_providers, Provider, SessionItem};
