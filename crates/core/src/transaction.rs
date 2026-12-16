@@ -136,6 +136,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancelled_launcher_restores_original_riot_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("Data");
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join("state"), "original").unwrap();
+        let tx = Batch::new(tmp.path().join(".account-switcher-riot"), vec![data.clone()]);
+        let result = tx.run_checked(
+            |staging| {
+                fs::create_dir(staging.staged(0))?;
+                fs::write(staging.staged(0).join("state"), "replacement")?;
+                Ok(())
+            },
+            || {
+                assert_eq!(fs::read(data.join("state"))?, b"replacement");
+                Err(io::Error::from_raw_os_error(1223).into())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(data.join("state")).unwrap(), b"original");
+        assert!(!tx.pending().unwrap());
+    }
+
+    #[test]
     fn rollback_after_interruption_is_idempotent() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path();

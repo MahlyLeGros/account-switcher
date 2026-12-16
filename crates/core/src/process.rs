@@ -1,6 +1,8 @@
 //! Opérations locales sans shell ni élévation de l'application.
 use std::io;
 #[cfg(windows)]
+pub mod riot_restart;
+#[cfg(windows)]
 use std::{path::PathBuf, process::Command};
 
 #[cfg(windows)]
@@ -78,6 +80,10 @@ pub(crate) fn ensure_closed(names: &[&str]) -> io::Result<()> {
 }
 
 pub(crate) fn close(provider: &dyn crate::Provider) -> crate::Result<()> {
+    close_inner(provider, false)
+}
+
+fn close_inner(provider: &dyn crate::Provider, _helper: bool) -> crate::Result<()> {
     let names = provider.processes();
     if names.is_empty() {
         return Ok(());
@@ -86,21 +92,174 @@ pub(crate) fn close(provider: &dyn crate::Provider) -> crate::Result<()> {
     if provider.games().iter().any(|name| contains(&running, name)) {
         return Err(io::Error::other("un jeu est en cours, quitte-le avant de basculer").into());
     }
-    #[cfg(windows)]
-    for name in names.iter().filter(|n| contains(&running, n)) {
-        // Fermeture normale uniquement, sans tuer les jeux ni les processus enfants.
-        let _ = system_tool("taskkill.exe")?.args(["/IM", name]).output()?;
+    if !names.iter().any(|name| contains(&running, name)) {
+        return Ok(());
     }
-    for _ in 0..12 {
-        let list = running_processes()?;
-        if !names.iter().any(|name| contains(&list, name)) {
+    #[cfg(windows)]
+    {
+        let session = current_session()?;
+        let filter = format!("SESSION eq {session}");
+        for name in names.iter().filter(|n| contains(&running, n)) {
+            let _ = system_tool("taskkill.exe")?
+                .args(["/FI", &filter, "/IM", name])
+                .output()?;
+        }
+        if wait_for_exit(names, 12)? {
             return Ok(());
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        if _helper {
+            let list = running_processes()?;
+            if provider.games().iter().any(|n| contains(&list, n)) {
+                return Err(io::Error::other("Jeu en cours").into());
+            }
+            for name in names.iter().filter(|n| contains(&list, n)) {
+                let _ = system_tool("taskkill.exe")?
+                    .args(["/F", "/FI", &filter, "/IM", name])
+                    .output()?;
+            }
+            if wait_for_exit(names, 20)? {
+                return Ok(());
+            }
+        } else if provider.id() == "riot" {
+            // Ne pas demander une élévation distincte pour fermer Riot.
+            let _waiting = Waiting::begin();
+            if wait_for_riot(180, running_processes, || {
+                std::thread::sleep(std::time::Duration::from_millis(250))
+            })? {
+                return Ok(());
+            }
+        }
     }
     Err(crate::Error::LauncherStillRunning(
         provider.display_name().into(),
     ))
+}
+
+#[cfg(windows)]
+fn current_session() -> io::Result<u32> {
+    let mut id = 0;
+    // SAFETY: le pointeur de sortie reste valide pendant l'appel.
+    if unsafe {
+        windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut id)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(id)
+}
+
+#[cfg(windows)]
+fn wait_for_exit(names: &[&str], attempts: usize) -> io::Result<bool> {
+    for _ in 0..attempts {
+        let list = running_processes()?;
+        if !names.iter().any(|n| contains(&list, n)) {
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Ok(false)
+}
+
+use std::sync::atomic::{AtomicBool, Ordering};
+static WAITING_FOR_RIOT: AtomicBool = AtomicBool::new(false);
+pub fn waiting_for_riot() -> bool {
+    WAITING_FOR_RIOT.load(Ordering::Relaxed)
+}
+struct Waiting;
+impl Waiting {
+    fn begin() -> Self {
+        WAITING_FOR_RIOT.store(true, Ordering::Relaxed);
+        Self
+    }
+}
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING_FOR_RIOT.store(false, Ordering::Relaxed);
+    }
+}
+
+fn wait_for_riot(
+    attempts: usize,
+    mut snapshot: impl FnMut() -> io::Result<Vec<String>>,
+    mut pause: impl FnMut(),
+) -> io::Result<bool> {
+    use crate::Provider;
+    let riot = crate::providers::Riot;
+    for _ in 0..attempts {
+        let running = snapshot()?;
+        if riot.games().iter().any(|n| contains(&running, n)) {
+            return Err(io::Error::other(crate::lang::t(
+                "Exit the game first.",
+                "Quitte le jeu avant de basculer.",
+            )));
+        }
+        if !riot.processes().iter().any(|n| contains(&running, n)) {
+            return Ok(true);
+        }
+        pause();
+    }
+    Ok(false)
+}
+
+#[cfg(windows)]
+fn request_admin(file: &std::ffi::OsStr) -> io::Result<()> {
+    elevate(file, "").map(drop)
+}
+
+#[cfg(windows)]
+fn elevate(file: &std::ffi::OsStr, params: &str) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::{
+        ffi::OsStrExt,
+        io::{FromRawHandle, OwnedHandle},
+    };
+    let args: Vec<_> = params.encode_utf16().chain([0]).collect();
+    use windows_sys::Win32::UI::{
+        Shell::{
+            ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
+            SHELLEXECUTEINFOW,
+        },
+        WindowsAndMessaging::SW_SHOWNORMAL,
+    };
+    let path: Vec<_> = file.encode_wide().chain([0]).collect();
+    // SAFETY: buffers UTF-16 terminés par NUL et conservés jusqu'au retour.
+    // Ne jamais attendre la sortie du launcher relancé.
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of_val(&info) as u32;
+        info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = windows_sys::w!("runas");
+        info.lpFile = path.as_ptr();
+        if !params.is_empty() {
+            info.lpParameters = args.as_ptr();
+        }
+        info.nShow = SW_SHOWNORMAL;
+        if ShellExecuteExW(&mut info) == 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(1223) {
+                return Err(io::Error::other(crate::lang::t(
+                    "Windows approval cancelled.",
+                    "Autorisation Windows annulée.",
+                )));
+            }
+            return Err(err);
+        }
+        if info.hProcess.is_null() {
+            return Err(io::Error::other("Processus absent"));
+        }
+        Ok(OwnedHandle::from_raw_handle(info.hProcess))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn start_exe(
+    id: &str,
+    start: impl FnOnce() -> io::Result<()>,
+    prompt: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    match start() {
+        Err(err) if id == "riot" && err.raw_os_error() == Some(740) => prompt(),
+        result => result,
+    }
 }
 
 pub(crate) fn launch_quiet(uri: &str) -> io::Result<()> {
@@ -186,7 +345,14 @@ pub(crate) fn launch(id: &str, target: &str, args: &[String]) -> io::Result<()> 
                 return Err(io::Error::other("ouverture du protocole impossible"));
             }
         } else {
-            Command::new(target).spawn()?;
+            start_exe(
+                id,
+                || Command::new(target).spawn().map(|_| ()),
+                || {
+                    validate_target(id, target, args)?;
+                    request_admin(std::ffi::OsStr::new(target))
+                },
+            )?;
         }
         Ok(())
     }
@@ -281,5 +447,38 @@ mod reg_tests {
             super::parse_reg_query(empty, "AutoLoginUser").as_deref(),
             Some("")
         );
+    }
+}
+
+#[cfg(test)]
+mod riot_tests {
+    use super::*;
+    #[test]
+    fn only_riot_error_740_requests_consent() {
+        start_exe("riot", || Err(io::Error::from_raw_os_error(740)), || Ok(())).unwrap();
+        start_exe("riot", || Ok(()), || panic!()).unwrap();
+        for (id, code) in [("steam", 740), ("riot", 2)] {
+            assert_eq!(
+                start_exe(id, || Err(io::Error::from_raw_os_error(code)), || panic!())
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(code)
+            );
+        }
+        assert!(start_exe(
+            "riot",
+            || Err(io::Error::from_raw_os_error(740)),
+            || Err(io::ErrorKind::PermissionDenied.into())
+        )
+        .is_err());
+    }
+    #[test]
+    fn wait_resumes_on_exit_and_stops_for_games_or_timeout() {
+        let running = || Ok(vec!["RiotClientServices.exe".into()]);
+        let mut states = [running(), Ok(vec![])].into_iter();
+        assert!(wait_for_riot(3, || states.next().unwrap(), || {}).unwrap());
+        assert!(!wait_for_riot(2, running, || {}).unwrap());
+        assert!(wait_for_riot(2, || Ok(vec!["VALORANT.exe".into()]), || {}).is_err());
+        assert!(wait_for_riot(2, || Err(io::ErrorKind::PermissionDenied.into()), || {}).is_err());
     }
 }

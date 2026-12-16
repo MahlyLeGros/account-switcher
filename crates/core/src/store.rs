@@ -130,7 +130,7 @@ impl Store {
             return Ok(());
         }
         for id in ["epic", "riot", "ubisoft"] {
-            for name in self.list(id)? {
+            for name in self.all_profiles(id)? {
                 let dir = self.profile_dir(id, &name)?;
                 let version = dir.join("format.txt");
                 files::check(&version)?;
@@ -184,6 +184,12 @@ impl Store {
     }
 
     pub fn list(&self, id: &str) -> Result<Vec<String>> {
+        let mut names = self.all_profiles(id)?;
+        names.retain(|n| !legacy_backup(n));
+        Ok(names)
+    }
+
+    fn all_profiles(&self, id: &str) -> Result<Vec<String>> {
         let path = self.profiles(id)?;
         if !path.try_exists()? {
             return Ok(vec![]);
@@ -498,6 +504,9 @@ impl Store {
             return None;
         }
         let name = fs::read_to_string(self.marker(id).ok()?).ok()?;
+        if legacy_backup(&name) {
+            return None;
+        }
         self.profile_dir(id, &name).ok()?.is_dir().then_some(name)
     }
 
@@ -524,6 +533,9 @@ impl Store {
     fn save(&self, p: &dyn Provider, name: &str, replace: bool) -> Result<()> {
         let _guard = self.writer()?;
         self.require_unlocked()?;
+        if legacy_backup(name) {
+            return Err(Error::InvalidName(name.into()));
+        }
         let dest = self.profile_dir(p.id(), name)?;
         let tx = self.profile_batch(p.id(), name)?;
         tx.recover()?;
@@ -566,33 +578,6 @@ impl Store {
         self.set_current(p.id(), Some(name))
     }
 
-    /// Une modification peut être un renouvellement de session ou un autre compte.
-    /// Ne jamais l'attribuer automatiquement au dernier nom sélectionné.
-    fn keep_changes(&self, p: &dyn Provider, items: &[SessionItem], live: &Snapshot) -> Result<()> {
-        let Some(cur) = self.current(p.id()) else {
-            return Ok(());
-        };
-        if !p.has_session() {
-            return Ok(());
-        }
-        live.validate(items)?;
-        live.require_files(p.required_files())?;
-        let old = self.profile_dir(p.id(), &cur)?;
-        if Snapshot::load(&old, items).is_ok_and(|s| &s == live) {
-            return Ok(());
-        }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        let name = format!("Secours {stamp}");
-        if self.profile_dir(p.id(), &name)?.try_exists()? {
-            return Err(Error::AlreadyExists(name));
-        }
-        self.profile_batch(p.id(), &name)?
-            .run(|tx| live.save(&tx.staged(0)))
-    }
-
     pub fn switch_to(&self, p: &dyn Provider, name: &str) -> Result<()> {
         self.change(p, Some(name))
     }
@@ -606,6 +591,9 @@ impl Store {
         let src = name
             .map(|name| {
                 self.profile_batch(p.id(), name)?.recover()?;
+                if legacy_backup(name) {
+                    return Err(Error::InvalidName(name.into()));
+                }
                 let src = self.profile_dir(p.id(), name)?;
                 if !src.is_dir() {
                     return Err(Error::ProfileNotFound {
@@ -641,21 +629,18 @@ impl Store {
                 data.require_files(p.required_files())?;
             }
             let batch = live_batch(p, &items)?;
+            #[cfg(windows)]
+            let restart = process::riot_restart::begin(p, &target)?;
+            #[cfg(windows)]
+            if restart.is_none() {
+                process::close(p)?;
+            }
+            #[cfg(not(windows))]
             process::close(p)?;
             batch.recover()?;
             for it in &items {
                 files::check(&it.path)?;
             }
-            let session = p.has_session();
-            if session {
-                p.before_save()?;
-            }
-            let current = Snapshot::live(&items);
-            if session {
-                p.after_save();
-            }
-            let live = current?;
-            self.keep_changes(p, &items, &live)?;
             if next.is_none()
                 && (p.id() == "roblox" || (p.id() == "epic" && providers::epic_is_new_launcher()))
             {
@@ -664,6 +649,11 @@ impl Store {
                 }
                 p.clear_session()?;
             } else {
+                let live = if next.is_none() || p.preserve_settings() {
+                    Snapshot::live(&items)?
+                } else {
+                    Snapshot::default()
+                };
                 batch.run_checked(
                     |tx| {
                         for (i, it) in items.iter().enumerate() {
@@ -686,15 +676,26 @@ impl Store {
                     },
                     || {
                         if next.is_some() {
-                            p.after_restore()
-                        } else {
-                            Ok(())
+                            p.after_restore()?;
                         }
+                        // Un refus UAC doit rétablir les fichiers de départ.
+                        if p.id() == "riot" {
+                            #[cfg(windows)]
+                            if let Some(helper) = restart {
+                                helper.launch()?;
+                                return Ok(());
+                            }
+                            process::launch(p.id(), &target, &args)?;
+                        }
+                        Ok(())
                     },
                 )?;
             }
         }
         self.set_current(p.id(), name)?;
+        if p.id() == "riot" {
+            return Ok(());
+        }
         process::launch(p.id(), &target, &args).map_err(|e| {
             io::Error::other(format!(
             "session préparée, mais lancement impossible ({e}). Ouvre le launcher manuellement."
@@ -706,6 +707,9 @@ impl Store {
     pub fn delete(&self, id: &str, name: &str) -> Result<()> {
         let _guard = self.writer()?;
         self.require_unlocked()?;
+        if legacy_backup(name) {
+            return Err(Error::InvalidName(name.into()));
+        }
         let tx = self.profile_batch(id, name)?;
         tx.recover()?;
         let dir = self.profile_dir(id, name)?;
@@ -797,6 +801,13 @@ fn read_account(dir: &Path) -> Result<Zeroizing<String>> {
         return Err(Error::InvalidSnapshot);
     }
     Ok(Zeroizing::new(account))
+}
+
+fn legacy_backup(name: &str) -> bool {
+    name.get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("Secours "))
+        && name.len() == 21
+        && name[8..].bytes().all(|c| c.is_ascii_digit())
 }
 
 fn validate_name(name: &str) -> Result<()> {

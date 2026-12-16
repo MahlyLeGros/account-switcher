@@ -600,7 +600,14 @@ impl App {
     // ---------- Notification flottante (remplace la barre d'état) ----------
     fn toast(&self, ctx: &egui::Context) {
         // Pas de notification pour les actions quasi instantanées.
-        let busy = self.busy.as_ref().map(|(label, _, t)| (label.clone(), t.elapsed().as_secs_f32()));
+        let busy=self.busy.as_ref().map(|(label,_,t)|{
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            let message=if switcher_core::process::waiting_for_riot(){
+                tr("Right-click Riot by the clock and choose Exit. Switching will resume automatically.",
+                   "Clic droit sur Riot près de l’horloge → Quitter. La bascule reprendra automatiquement.").to_owned()
+            }else{label.clone()};
+            (message,t.elapsed().as_secs_f32())
+        });
         if let Some((_, e)) = &busy {
             if *e < 0.25 {
                 ctx.request_repaint_after(std::time::Duration::from_millis(260));

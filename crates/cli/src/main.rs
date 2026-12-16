@@ -29,6 +29,8 @@ enum Command {
 }
 
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    switcher_core::process::riot_restart::dispatch();
     let cli = Cli::parse();
     let store = Store::open_default()?;
     match cli.command {

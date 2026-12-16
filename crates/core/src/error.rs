@@ -38,8 +38,8 @@ impl fmt::Display for Error {
                 "le profil « {n} » vient d'une ancienne version : connecte-toi sur ce compte et sauvegarde-le à nouveau"
             ),
             Error::LauncherStillRunning(l) => tf!(
-                "{l} could not be closed (administrator permission denied?). Nothing was changed.",
-                "{l} n'a pas pu être fermé (autorisation administrateur refusée ?). Rien n'a été modifié."
+                "Quit {l} from the notification area, then retry. No profile was changed.",
+                "Quitte {l} depuis la zone de notification et réessaie. Aucun profil modifié."
             ),
             Error::NoDataDir => tf!("data folder not found on this system", "dossier de données introuvable sur ce système"),
             Error::InvalidName(n) => tf!("invalid profile name: {n}", "nom de profil invalide : {n}"),

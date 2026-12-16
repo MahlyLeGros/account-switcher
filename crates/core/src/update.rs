@@ -64,7 +64,7 @@ pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
 
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     match (parse_version(candidate), parse_version(current)) {
-        (Some(a), Some(b)) => a > b,
+        (Some(a), Some(b)) => a > b || (a == b && current.contains("-local.") && !candidate.contains('-')),
         _ => false,
     }
 }
@@ -278,6 +278,8 @@ mod tests {
     #[test]
     fn versions() {
         assert!(is_newer("v1.6.3","1.6.2"));
+        assert!(is_newer("v1.6.4","1.6.4-local.1"));
+        assert!(!is_newer("v1.6.3","1.6.4-local.1"));
         assert!(is_newer("v1.6.0", "1.5.0"));
         assert!(is_newer("v1.10.0", "1.9.3"));
         assert!(is_newer("2.0", "1.9.9"));

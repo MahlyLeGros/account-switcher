@@ -140,11 +140,7 @@ fn un_changement_manuel_ne_remplace_pas_le_profil_precedent() {
     s.switch_to(&p, "A").unwrap();
     assert_eq!(lire(&s, "B").as_deref(), Some("B"));
     let names = s.list(p.id()).unwrap();
-    let backup = names
-        .iter()
-        .find(|name| name.starts_with("Secours "))
-        .unwrap();
-    assert_eq!(lire(&s, backup).as_deref(), Some("C"));
+    assert_eq!(names, ["A", "B"]);
 }
 
 #[test]
@@ -232,4 +228,36 @@ fn lecture_du_format_2_sans_repli_sur_du_clair() {
     assert_eq!(fs::read(p.0.join("Data/etat")).unwrap(), b"A");
     fs::write(dir.join("Data/annexe"), "clair").unwrap();
     assert!(s.switch_to(&p, "A").is_err());
+}
+
+#[test]
+fn anciennes_copies_masquees() {
+    let (s, p) = initialiser("legacy");
+    let name = "Secours 1797445145865";
+    let dir = s.root().join("profiles/epic").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("test"), "intact").unwrap();
+    s.save_current(&p, "Secours famille").unwrap();
+    assert_eq!(s.list(p.id()).unwrap(), ["A", "Secours famille"]);
+    assert!(s.replace_current(&p, name).is_err());
+    assert_eq!(fs::read(dir.join("test")).unwrap(), b"intact");
+}
+
+#[test]
+fn bascules_sans_copie_automatique() {
+    let (s, p) = initialiser("copies");
+    creer_b(&s, &p);
+    for changed in ["C", "D"] {
+        fs::write(p.0.join("Data/etat"), changed).unwrap();
+        s.switch_to(&p, "A").unwrap();
+        s.switch_to(&p, "B").unwrap();
+    }
+    assert_eq!(s.list(p.id()).unwrap(), ["A", "B"]);
+    assert_eq!(
+        fs::read_dir(s.root().join("profiles/epic"))
+            .unwrap()
+            .count(),
+        2
+    );
+    assert_eq!(lire(&s, "B").as_deref(), Some("B"));
 }
