@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use super::{local_app_data, Provider, SessionItem};
-use crate::log;
 
 /// Ubisoft Connect : la session « se souvenir de moi » est dans
 /// `%LOCALAPPDATA%\Ubisoft Game Launcher\ConnectSecureStorage.dat`
@@ -20,25 +19,17 @@ impl Provider for Ubisoft {
     fn session_items(&self) -> crate::Result<Vec<SessionItem>> {
         let d = data_dir()?;
         Ok(vec![
-            SessionItem { key: "ConnectSecureStorage.dat", path: d.join("ConnectSecureStorage.dat"), required: true },
-            SessionItem { key: "user.dat", path: d.join("user.dat"), required: false },
+            SessionItem {
+                key: "ConnectSecureStorage.dat",
+                path: d.join("ConnectSecureStorage.dat"),
+                required: true,
+            },
+            SessionItem {
+                key: "user.dat",
+                path: d.join("user.dat"),
+                required: false,
+            },
         ])
-    }
-
-    fn diagnostic_dirs(&self) -> Vec<PathBuf> {
-        vec![]
-    }
-
-    fn diagnose_extra(&self) {
-        log::line(format!("ubisoft : exe = {:?}", exe()));
-        // Premier niveau seulement : le dossier contient un gros cache.
-        let Ok(d) = data_dir() else { return };
-        log::line(format!("ubisoft : {}", log::describe(&d)));
-        if let Ok(rd) = std::fs::read_dir(&d) {
-            for e in rd.flatten() {
-                log::line(format!("    {}", log::describe(&e.path())));
-            }
-        }
     }
 
     fn processes(&self) -> &'static [&'static str] {
@@ -63,22 +54,15 @@ impl Provider for Ubisoft {
     }
 
     fn has_session(&self) -> bool {
-        let found = data_dir()
+        data_dir()
             .ok()
             .and_then(|d| std::fs::metadata(d.join("ConnectSecureStorage.dat")).ok())
             .map(|m| m.len() > 0)
-            .unwrap_or(false);
-        log::line(format!("  ubisoft : session présente = {found}"));
-        found
+            .unwrap_or(false)
     }
 
-    fn clear_session(&self) -> crate::Result<()> {
-        for it in self.session_items()? {
-            if it.path.exists() {
-                std::fs::remove_file(&it.path)?;
-                log::line(format!("  ubisoft : {} supprimé", it.key));
-            }
-        }
+    fn prepare_login(&self, staged: &std::path::Path) -> crate::Result<()> {
+        std::fs::remove_file(staged)?;
         Ok(())
     }
 }

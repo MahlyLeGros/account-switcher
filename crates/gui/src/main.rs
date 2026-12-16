@@ -6,52 +6,11 @@ use eframe::egui;
 
 use switcher_core::{tf, Provider, Store};
 
-/// Mode « assistant admin » : `AccountSwitcher.exe --switch <launcher> <profil>`
-/// ou `--new-account <launcher>`, sans fenêtre. Code 0 = OK.
-fn helper_mode() -> Option<i32> {
-    let args: Vec<String> = std::env::args().collect();
-    let store = Store::open_default().ok()?;
-    let r = match args.get(1).map(String::as_str) {
-        Some("--switch") if args.len() >= 4 => {
-            Store::provider(&args[2]).and_then(|p| store.switch_to(p.as_ref(), &args[3]))
-        }
-        Some("--new-account") if args.len() >= 3 => {
-            Store::provider(&args[2]).and_then(|p| store.new_account(p.as_ref()))
-        }
-        _ => return None,
-    };
-    Some(if r.is_ok() { 0 } else { 1 })
-}
-
-/// Bascule : directe, ou via une copie admin pour les launchers qui l'exigent.
-fn run_action(store: &Store, provider: &dyn Provider, name: Option<&str>) -> Result<(), String> {
-    if !provider.needs_admin() {
-        return match name {
-            Some(n) => store.switch_to(provider, n),
-            None => store.new_account(provider),
-        }
-        .map_err(|e| e.to_string());
-    }
-    let args: Vec<&str> = match name {
-        Some(n) => vec!["--switch", provider.id(), n],
-        None => vec!["--new-account", provider.id()],
-    };
-    match switcher_core::process::run_self_elevated(&args) {
-        Ok(0) => Ok(()),
-        Ok(99) => Err(switcher_core::lang::t(
-            "administrator permission denied, nothing was changed.",
-            "autorisation administrateur refusée, rien n'a été modifié.",
-        )
-        .into()),
-        Ok(c) => Err(tf!("failed (code {c}), details in log.txt.", "échec (code {c}), détails dans log.txt.")),
-        Err(e) => Err(e.to_string()),
-    }
+fn run_action(store:&Store,provider:&dyn Provider,name:Option<&str>)->Result<(),String>{
+    match name{Some(n)=>store.switch_to(provider,n),None=>store.new_account(provider)}.map_err(|e|e.to_string())
 }
 
 fn main() -> eframe::Result {
-    if let Some(code) = helper_mode() {
-        std::process::exit(code);
-    }
     // Supprime l'ancienne version laissée par une mise à jour.
     switcher_core::update::cleanup();
     let options = eframe::NativeOptions {
@@ -90,7 +49,7 @@ fn main() -> eframe::Result {
 pub(crate) enum Action {
     Switch(String),
     NewAccount,
-    Save(String),
+    Save(String,bool),
     Delete(String),
     /// Roblox : nouvelle fenêtre avec ce compte, sans fermer l'actuelle.
     RobloxWindow(String),
@@ -101,7 +60,7 @@ impl Action {
         match self {
             Action::Switch(n) => tf!("{launcher}: switching to \"{n}\"…", "{launcher} : bascule vers « {n} »…"),
             Action::NewAccount => tf!("{launcher}: preparing a new account…", "{launcher} : préparation d'un nouveau compte…"),
-            Action::Save(n) => tf!("Saving \"{n}\"…", "Sauvegarde de « {n} »…"),
+            Action::Save(n,_) => tf!("Saving \"{n}\"…", "Sauvegarde de « {n} »…"),
             Action::Delete(n) => tf!("Deleting \"{n}\"…", "Suppression de « {n} »…"),
             Action::RobloxWindow(n) => tf!("Opening a new Roblox session for \"{n}\"…", "Ouverture d'une nouvelle session Roblox pour « {n} »…"),
         }
@@ -116,14 +75,14 @@ impl Action {
             match self {
                 Action::Switch(n) => {
                     run_action(&store, provider.as_ref(), Some(&n))?;
-                    Ok(tf!("{name}: \"{n}\" is now signed in.", "{name} : « {n} » est maintenant actif."))
+                    Ok(tf!("{name}: \"{n}\" selected.", "{name} : « {n} » sélectionné."))
                 }
                 Action::NewAccount => {
                     run_action(&store, provider.as_ref(), None)?;
                     Ok(tf!("{name}: sign in to the new account, then save it here.", "{name} : connecte-toi au nouveau compte, puis sauvegarde-le ici."))
                 }
-                Action::Save(n) => {
-                    store.save_current(provider.as_ref(), &n).map_err(|e| e.to_string())?;
+                Action::Save(n,replace) => {
+                    (if replace {store.replace_current(provider.as_ref(),&n)} else {store.save_current(provider.as_ref(), &n)}).map_err(|e| e.to_string())?;
                     Ok(tf!("\"{n}\" saved.", "« {n} » sauvegardé."))
                 }
                 Action::Delete(n) => {

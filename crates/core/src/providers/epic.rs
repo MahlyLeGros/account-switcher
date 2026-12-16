@@ -134,6 +134,13 @@ impl Provider for Epic {
         found
     }
 
+    fn preserve_settings(&self)->bool{!is_new_launcher()}
+    fn prepare_login(&self,stage:&std::path::Path)->crate::Result<()>{
+        let text=std::fs::read_to_string(stage)?;
+        let (cleaned,removed)=strip_remember_me(&text);
+        if removed>0 {crate::files::write(stage,cleaned)?;}
+        Ok(())
+    }
     fn before_save(&self) -> crate::Result<()> {
         if !is_new_launcher() {
             return Ok(());

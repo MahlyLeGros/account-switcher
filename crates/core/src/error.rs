@@ -5,6 +5,7 @@ use crate::tf;
 
 #[derive(Debug)]
 pub enum Error {
+    InvalidSnapshot, AlreadyExists(String), Busy,
     UnknownProvider(String),
     ProfileNotFound { provider: String, name: String },
     SessionFileMissing(PathBuf),
@@ -20,6 +21,9 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
+            Error::Busy => tf!("Storage is busy. Try again.","Stockage occupé. Réessaie dans un instant."),
+            Error::InvalidSnapshot => tf!("Incomplete or damaged profile.","Profil incomplet ou endommagé."),
+            Error::AlreadyExists(n) => tf!("Profile {n} already exists.","Le profil {n} existe déjà."),
             Error::UnknownProvider(p) => tf!("unknown launcher: {p}", "launcher inconnu : {p}"),
             Error::ProfileNotFound { provider, name } => {
                 tf!("profile not found: {provider}/{name}", "profil introuvable : {provider}/{name}")

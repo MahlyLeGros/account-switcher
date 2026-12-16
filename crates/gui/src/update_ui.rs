@@ -250,7 +250,7 @@ impl App {
             }
             Stage::Restart if e >= 0.75 => {
                 let file = s.file.clone().unwrap_or_default();
-                match upd::install(&file, upd::CURRENT) {
+                match upd::install(&file, upd::CURRENT,&s.rel) {
                     Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                     Err(err) => {
                         let _ = std::fs::remove_file(&file);

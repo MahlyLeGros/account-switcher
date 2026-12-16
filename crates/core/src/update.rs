@@ -27,6 +27,7 @@ pub struct Release {
     pub notes: String,
     pub url: String,
     pub size: u64,
+    digest: String,
 }
 
 fn api_url() -> String {
@@ -97,7 +98,11 @@ pub fn check() -> Result<Option<Release>, String> {
     }
     let version = tag.trim_start_matches(['v', 'V']).to_string();
     log::line(format!("mise à jour : {version} disponible ({url})"));
+    let digest=asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit()))
+        .ok_or_else(||tf!("Missing SHA-256 digest.","Empreinte SHA-256 absente."))?.to_ascii_lowercase();
     Ok(Some(Release {
+        digest,
         version,
         notes: v["body"].as_str().unwrap_or_default().replace("\r\n", "\n"),
         url,
@@ -115,13 +120,14 @@ fn exe_dir() -> Result<(PathBuf, PathBuf), String> {
 /// est appelé régulièrement ; renvoyer `false` annule.
 pub fn download(rel: &Release, mut progress: impl FnMut(u64, u64) -> bool) -> Result<PathBuf, String> {
     let (_, dir) = exe_dir()?;
-    let dest = dir.join(PART);
+    if !allowed_download(&rel.url) || !(2..=128*1024*1024).contains(&rel.size){return Err("Invalid release".into());}
+    let dest=dir.join(PART);
     let resp = agent(30).get(&rel.url).call().map_err(|e| {
         log::line(format!("mise à jour : téléchargement impossible ({e})"));
         tf!("Download failed. Check your internet connection.", "Le téléchargement a échoué. Vérifie ta connexion internet.")
     })?;
     let total = resp.header("Content-Length").and_then(|s| s.parse().ok()).unwrap_or(rel.size);
-    let mut file = std::fs::File::create(&dest).map_err(|e| {
+    let mut file = std::fs::File::create_new(&dest).map_err(|e| {
         log::line(format!("mise à jour : écriture impossible dans {} ({e})", dir.display()));
         tf!(
             "Can't write in the app's folder. Move AccountSwitcher.exe to a folder of yours (Documents, Desktop…).",
@@ -145,6 +151,10 @@ pub fn download(rel: &Release, mut progress: impl FnMut(u64, u64) -> bool) -> Re
                 return fail(&dest, tf!("The download was interrupted.", "Le téléchargement a été interrompu."));
             }
         };
+        if got+n as u64>rel.size {
+            drop(file);
+            return fail(&dest,tf!("Invalid length.","Taille non valide."));
+        }
         if let Err(e) = file.write_all(&buf[..n]) {
             drop(file);
             return fail(&dest, e.to_string());
@@ -155,7 +165,7 @@ pub fn download(rel: &Release, mut progress: impl FnMut(u64, u64) -> bool) -> Re
             return fail(&dest, tr_cancel());
         }
     }
-    let _ = file.flush();
+    file.sync_all().map_err(|e|e.to_string())?;
     drop(file);
     // Vérification : taille annoncée par GitHub et en-tête d'exécutable Windows.
     let mut head = [0u8; 2];
@@ -166,7 +176,20 @@ pub fn download(rel: &Release, mut progress: impl FnMut(u64, u64) -> bool) -> Re
         log::line(format!("mise à jour : fichier invalide ({got} / {} octets, MZ={mz})", rel.size));
         return fail(&dest, tf!("The downloaded file is damaged. Try again.", "Le fichier téléchargé est abîmé. Réessaie."));
     }
+    if let Err(e)=verify(&dest,rel){return fail(&dest,e);}
     Ok(dest)
+}
+
+fn verify(path:&Path,rel:&Release)->Result<(),String>{
+    use sha2::{Sha256,Digest};
+    crate::files::check(path).map_err(|e|e.to_string())?;
+    let mut f=std::fs::File::open(path).map_err(|e|e.to_string())?;
+    let mut hash=Sha256::new();
+    let n=std::io::copy(&mut std::io::Read::by_ref(&mut f).take(rel.size+1),&mut hash).map_err(|e|e.to_string())?;
+    if n!=rel.size || format!("{:x}",hash.finalize())!=rel.digest {
+        return Err(tf!("Update integrity check failed.","La vérification de la mise à jour a échoué."));
+    }
+    Ok(())
 }
 
 /// Message d'annulation (reconnu par l'interface).
@@ -179,8 +202,10 @@ static PENDING: std::sync::Mutex<Option<(PathBuf, String)>> = std::sync::Mutex::
 
 /// Met la nouvelle version à la place de l'exe en cours. L'appelant ferme
 /// ensuite sa fenêtre, puis `relaunch_pending` lance la nouvelle version.
-pub fn install(new: &Path, from: &str) -> Result<(), String> {
+pub fn install(new: &Path, from: &str, rel:&Release) -> Result<(), String> {
     let (exe, dir) = exe_dir()?;
+    if new!=dir.join(PART) || !is_newer(&rel.version,CURRENT){return Err("Invalid update".into());}
+    verify(new,rel)?;
     let old = dir.join(OLD);
     let _ = std::fs::remove_file(&old);
     std::fs::rename(&exe, &old).map_err(|e| {
@@ -240,7 +265,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_modified_update(){
+        use sha2::{Sha256,Digest};
+        let tmp=tempfile::tempdir().unwrap();
+        let p=tmp.path().join("test.bin");
+        std::fs::write(&p,b"MZok").unwrap();
+        let r=Release{version:"1.6.4".into(),notes:String::new(),url:String::new(),size:4,digest:format!("{:x}",Sha256::digest(b"MZok"))};
+        verify(&p,&r).unwrap();
+        std::fs::write(&p,b"MZxx").unwrap();
+        assert!(verify(&p,&r).is_err());
+    }
+    #[test]
     fn versions() {
+        assert!(is_newer("v1.6.3","1.6.2"));
         assert!(is_newer("v1.6.0", "1.5.0"));
         assert!(is_newer("v1.10.0", "1.9.3"));
         assert!(is_newer("2.0", "1.9.9"));

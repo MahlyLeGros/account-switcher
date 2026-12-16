@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 pub use epic::{is_new_launcher as epic_is_new_launcher, session_fingerprint, Epic};
 pub use battlenet::BattleNet;
-pub use riot::{riot_structure_log, Riot};
+pub use riot::Riot;
 pub use roblox::Roblox;
 pub use steam::Steam;
 pub use ubisoft::Ubisoft;
@@ -33,19 +33,17 @@ pub trait Provider {
     /// Fichiers ou dossiers qui contiennent la session connectée.
     fn session_items(&self) -> crate::Result<Vec<SessionItem>>;
     /// Dossiers à lister dans le journal pour le diagnostic.
-    fn diagnostic_dirs(&self) -> Vec<PathBuf>;
+    fn diagnostic_dirs(&self) -> Vec<PathBuf>{vec![]}
     /// Processus à fermer avant de toucher aux fichiers.
     fn processes(&self) -> &'static [&'static str];
     /// Exe du launcher installé, dont on affiche l'icône dans l'interface.
     fn icon_source(&self) -> Option<PathBuf> {
         None
     }
-    /// Vrai si le launcher tourne en administrateur : la bascule entière est
-    /// alors faite par une copie de l'appli lancée en admin (une seule
-    /// fenêtre UAC pour fermer, remplacer et relancer).
-    fn needs_admin(&self) -> bool {
-        false
-    }
+    fn games(&self)-> &'static [&'static str]{&[]}
+    fn required_files(&self)-> &'static [&'static str]{&[]}
+    fn preserve_settings(&self)->bool{false}
+    fn prepare_login(&self,_:&std::path::Path)->crate::Result<()>{Err(std::io::Error::other("unsupported").into())}
     /// Vrai si les fichiers actuels contiennent une session connectée
     /// (on ne met jamais à jour un profil avec un état déconnecté).
     fn has_session(&self) -> bool {
@@ -54,7 +52,7 @@ pub trait Provider {
     /// Efface la session locale, SANS se déconnecter côté serveur : le
     /// launcher s'ouvre sur l'écran de connexion et les jetons des autres
     /// comptes restent valides.
-    fn clear_session(&self) -> crate::Result<()>;
+    fn clear_session(&self) -> crate::Result<()>{Ok(())}
     /// Appelé juste avant de copier les fichiers de session dans un profil
     /// (pour préparer une session qui n'est pas un simple fichier).
     fn before_save(&self) -> crate::Result<()> {
@@ -113,11 +111,4 @@ pub(crate) fn find_program(rel: &[&str]) -> Option<PathBuf> {
     roots.push(PathBuf::from(r"C:\Program Files (x86)"));
     roots.push(PathBuf::from(r"C:\Program Files"));
     rel.iter().flat_map(|r| roots.iter().map(move |root| root.join(r))).find(|p| p.exists())
-}
-
-/// Masque un identifiant pour le journal : « ma***@gmail.com », « ab*** ».
-pub(crate) fn mask(id: &str) -> String {
-    let (user, domain) = id.split_once('@').map(|(u, d)| (u, format!("@{d}"))).unwrap_or((id, String::new()));
-    let keep: String = user.chars().take(2).collect();
-    format!("{keep}***{domain}")
 }

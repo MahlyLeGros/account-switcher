@@ -188,9 +188,9 @@ pub fn open_extra_window(store: &crate::store::Store, name: &str) -> Result<bool
         // Un Roblox (souvent un processus resté en arrière-plan après avoir
         // fermé la fenêtre) garde le verrou. On ferme Roblox une seule fois,
         // puis l'appli garde le verrou tant qu'elle est ouverte.
-        log::line(format!("  processus Roblox : {:?}", crate::process::which_running(Roblox.processes())));
+        log::line(format!("  processus Roblox : {:?}", crate::process::ensure_closed(Roblox.processes()).is_err()));
         log::line("  fermeture de Roblox pour reprendre le verrou…");
-        crate::process::kill_all(Roblox.processes());
+        crate::process::close(&Roblox).map_err(|e|e.to_string())?;
         let mut ok = false;
         for _ in 0..20 {
             if hold_singleton() {

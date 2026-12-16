@@ -46,7 +46,7 @@ struct LauncherView {
     id: &'static str,
     name: &'static str,
     accent: Color32,
-    profiles: Vec<String>,
+    profiles: std::sync::Arc<[String]>,
     current: Option<String>,
     /// Icône lue dans le launcher installé (None si introuvable).
     icon: Option<egui::TextureHandle>,
@@ -62,6 +62,7 @@ enum AddStep {
     Intro,
     /// Étape 2 : donner un nom au compte connecté et sauvegarder.
     Name,
+    Overwrite,
 }
 
 /// Clic dans la barre de titre.
@@ -129,19 +130,6 @@ impl App {
         if let Ok(s) = Store::open_default() {
             s.load_language();
             switcher_core::log::init(s.root(), s.diagnostic_log());
-            switcher_core::log::line(format!(
-                "##### Démarrage AccountSwitcher {} — profils dans {}",
-                env!("CARGO_PKG_VERSION"),
-                s.root().display()
-            ));
-            std::thread::spawn(move || {
-                if !switcher_core::log::enabled() {
-                    return;
-                }
-                for p in all_providers() {
-                    s.diagnose(p.as_ref());
-                }
-            });
         }
         let logo = ctx.load_texture(
             "logo",
@@ -163,7 +151,7 @@ impl App {
                         "roblox" => Color32::from_rgb(226, 35, 26),
                         _ => Color32::from_rgb(200, 200, 210),
                     },
-                    profiles: Vec::new(),
+                    profiles: Default::default(),
                     current: None,
                     installed: src.is_some(),
                     icon: src
@@ -218,7 +206,7 @@ impl App {
             app.has_pw = store.has_password();
             app.keep = store.keep_unlocked();
             app.locked = app.has_pw && !store.resume_session();
-            for id in store.enabled_launchers() {
+            for id in store.enabled_launchers().unwrap_or_default() {
                 if let Some(i) = app.launchers.iter().position(|v| v.id == id) {
                     app.shown.push(i);
                 }
@@ -269,9 +257,9 @@ impl App {
     }
 
     fn refresh(&mut self) {
-        let Ok(store) = Store::open_default() else { return };
+        let store=match Store::open_default(){ Ok(store)=>store, Err(e)=>{self.set_status(false,e.to_string());return;} };
         for v in &mut self.launchers {
-            v.profiles = store.list(v.id).unwrap_or_default();
+            v.profiles = store.list(v.id).unwrap_or_default().into();
             v.current = store.current(v.id);
         }
     }
@@ -1244,8 +1232,13 @@ impl App {
                         let name = self.new_name.trim().to_string();
                         let can = !name.is_empty();
                         if ui.add_enabled_ui(can, |ui| button(ui, tr("Save", "Sauvegarder"), Kind::Primary)).inner.clicked() || (enter && can) {
-                            *action = Some(Action::Save(name));
-                            self.add = AddStep::Closed;
+                            if self.selected.is_some_and(|i|self.launchers[i].profiles.iter().any(|n|n.to_lowercase()==name.to_lowercase())){
+                                self.new_name=name;
+                                self.add=AddStep::Overwrite;
+                            } else {
+                                *action=Some(Action::Save(name,false));
+                                self.add=AddStep::Closed;
+                            }
                         }
                         if button(ui, tr("Back", "Retour"), Kind::Ghost).clicked() {
                             self.add = AddStep::Intro;
@@ -1253,6 +1246,16 @@ impl App {
                         if button(ui, tr("Cancel", "Annuler"), Kind::Ghost).clicked() {
                             self.add = AddStep::Closed;
                         }
+                    });
+                }
+                AddStep::Overwrite=>{
+                    ui.label(format!("{} « {} » ?",tr("Replace backup","Remplacer la sauvegarde"),self.new_name));
+                    ui.horizontal(|ui|{
+                        if button(ui,tr("Replace","Remplacer"),Kind::Primary).clicked(){
+                            *action=Some(Action::Save(self.new_name.clone(),true));
+                            self.add=AddStep::Closed;
+                        }
+                        if button(ui,tr("Back","Retour"),Kind::Ghost).clicked(){self.add=AddStep::Name;}
                     });
                 }
                 AddStep::Closed => {}

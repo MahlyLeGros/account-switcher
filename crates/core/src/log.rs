@@ -24,11 +24,6 @@ static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 pub fn init(dir: &Path, enabled: bool) {
     *DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
     ENABLED.store(enabled, Ordering::Relaxed);
-    if let Some(old) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("log.txt"))) {
-        if old != log_path() {
-            let _ = std::fs::remove_file(old);
-        }
-    }
 }
 
 pub fn enabled() -> bool {
