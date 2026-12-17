@@ -13,6 +13,8 @@ fn run_action(store:&Store,provider:&dyn Provider,name:Option<&str>)->Result<(),
 fn main() -> eframe::Result {
     #[cfg(windows)]
     switcher_core::process::riot_restart::dispatch();
+    #[cfg(windows)]
+    switcher_core::process::enable_epic_auto_close();
     // Supprime l'ancienne version laissée par une mise à jour.
     switcher_core::update::cleanup();
     let options = eframe::NativeOptions {

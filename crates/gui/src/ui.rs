@@ -602,7 +602,10 @@ impl App {
         // Pas de notification pour les actions quasi instantanées.
         let busy=self.busy.as_ref().map(|(label,_,t)|{
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
-            let message=if switcher_core::process::waiting_for_riot(){
+            let message=if switcher_core::process::waiting_for_epic(){
+                tr("Right-click Epic Games by the clock and choose Exit. The switch will resume automatically.",
+                   "Clic droit sur Epic Games près de l’horloge → Quitter. La bascule reprendra automatiquement.").to_owned()
+            }else if switcher_core::process::waiting_for_riot(){
                 tr("Right-click Riot by the clock and choose Exit. Switching will resume automatically.",
                    "Clic droit sur Riot près de l’horloge → Quitter. La bascule reprendra automatiquement.").to_owned()
             }else{label.clone()};

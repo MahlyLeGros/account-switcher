@@ -1,7 +1,11 @@
 //! Opérations locales sans shell ni élévation de l'application.
 use std::io;
 #[cfg(windows)]
+mod epic_exit;
+#[cfg(windows)]
 pub mod riot_restart;
+#[cfg(windows)]
+pub use epic_exit::enable_epic_auto_close;
 #[cfg(windows)]
 use std::{path::PathBuf, process::Command};
 
@@ -26,6 +30,13 @@ fn system_tool(name: &str) -> io::Result<Command> {
 
 #[cfg(windows)]
 pub fn running_processes() -> io::Result<Vec<String>> {
+    Ok(process_entries()?
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect())
+}
+#[cfg(windows)]
+fn process_entries() -> io::Result<Vec<(u32, String)>> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
         System::Diagnostics::ToolHelp::*,
@@ -46,7 +57,10 @@ pub fn running_processes() -> io::Result<Vec<String>> {
                 .iter()
                 .position(|&x| x == 0)
                 .unwrap_or(entry.szExeFile.len());
-            list.push(String::from_utf16_lossy(&entry.szExeFile[..end]));
+            list.push((
+                entry.th32ProcessID,
+                String::from_utf16_lossy(&entry.szExeFile[..end]),
+            ));
             ok = Process32NextW(handle, &mut entry);
         }
         let err = io::Error::last_os_error();
@@ -107,6 +121,12 @@ fn close_inner(provider: &dyn crate::Provider, _helper: bool) -> crate::Result<(
         if wait_for_exit(names, 12)? {
             return Ok(());
         }
+        if provider.id() == "epic" && crate::providers::epic_is_new_launcher() {
+            epic_exit::close_remaining(session)?;
+            if wait_for_exit(names, 4)? {
+                return Ok(());
+            }
+        }
         if _helper {
             let list = running_processes()?;
             if provider.games().iter().any(|n| contains(&list, n)) {
@@ -120,10 +140,10 @@ fn close_inner(provider: &dyn crate::Provider, _helper: bool) -> crate::Result<(
             if wait_for_exit(names, 20)? {
                 return Ok(());
             }
-        } else if provider.id() == "riot" {
+        } else if matches!(provider.id(), "riot" | "epic") {
             // Ne pas demander une élévation distincte pour fermer Riot.
-            let _waiting = Waiting::begin();
-            if wait_for_riot(180, running_processes, || {
+            let _waiting = Waiting::begin(provider.id() == "epic");
+            if wait_for_launcher(provider, 180, running_processes, || {
                 std::thread::sleep(std::time::Duration::from_millis(250))
             })? {
                 return Ok(());
@@ -161,39 +181,47 @@ fn wait_for_exit(names: &[&str], attempts: usize) -> io::Result<bool> {
 }
 
 use std::sync::atomic::{AtomicBool, Ordering};
+static WAITING_FOR_EPIC: AtomicBool = AtomicBool::new(false);
+pub fn waiting_for_epic() -> bool {
+    WAITING_FOR_EPIC.load(Ordering::Relaxed)
+}
 static WAITING_FOR_RIOT: AtomicBool = AtomicBool::new(false);
 pub fn waiting_for_riot() -> bool {
     WAITING_FOR_RIOT.load(Ordering::Relaxed)
 }
-struct Waiting;
+struct Waiting(&'static AtomicBool);
 impl Waiting {
-    fn begin() -> Self {
-        WAITING_FOR_RIOT.store(true, Ordering::Relaxed);
-        Self
+    fn begin(epic: bool) -> Self {
+        let flag = if epic {
+            &WAITING_FOR_EPIC
+        } else {
+            &WAITING_FOR_RIOT
+        };
+        flag.store(true, Ordering::Relaxed);
+        Self(flag)
     }
 }
 impl Drop for Waiting {
     fn drop(&mut self) {
-        WAITING_FOR_RIOT.store(false, Ordering::Relaxed);
+        self.0.store(false, Ordering::Relaxed);
     }
 }
 
-fn wait_for_riot(
+fn wait_for_launcher(
+    provider: &dyn crate::Provider,
     attempts: usize,
     mut snapshot: impl FnMut() -> io::Result<Vec<String>>,
     mut pause: impl FnMut(),
 ) -> io::Result<bool> {
-    use crate::Provider;
-    let riot = crate::providers::Riot;
     for _ in 0..attempts {
         let running = snapshot()?;
-        if riot.games().iter().any(|n| contains(&running, n)) {
+        if provider.games().iter().any(|n| contains(&running, n)) {
             return Err(io::Error::other(crate::lang::t(
                 "Exit the game first.",
                 "Quitte le jeu avant de basculer.",
             )));
         }
-        if !riot.processes().iter().any(|n| contains(&running, n)) {
+        if !provider.processes().iter().any(|n| contains(&running, n)) {
             return Ok(true);
         }
         pause();
@@ -473,12 +501,45 @@ mod riot_tests {
         .is_err());
     }
     #[test]
+    fn epic_waits_for_last_helper() {
+        let epic = crate::providers::Epic;
+        let mut states = [
+            vec!["EpicGamesLauncher.exe".into()],
+            vec!["EpicWebHelper.exe".into()],
+            vec![],
+        ]
+        .into_iter();
+        let mut pauses = 0;
+        assert!(
+            wait_for_launcher(&epic, 3, || Ok(states.next().unwrap()), || pauses += 1).unwrap()
+        );
+        assert_eq!(pauses, 2);
+        assert!(
+            !wait_for_launcher(&epic, 2, || Ok(vec!["EpicWebHelper.exe".into()]), || {}).unwrap()
+        );
+    }
+    #[test]
     fn wait_resumes_on_exit_and_stops_for_games_or_timeout() {
         let running = || Ok(vec!["RiotClientServices.exe".into()]);
         let mut states = [running(), Ok(vec![])].into_iter();
-        assert!(wait_for_riot(3, || states.next().unwrap(), || {}).unwrap());
-        assert!(!wait_for_riot(2, running, || {}).unwrap());
-        assert!(wait_for_riot(2, || Ok(vec!["VALORANT.exe".into()]), || {}).is_err());
-        assert!(wait_for_riot(2, || Err(io::ErrorKind::PermissionDenied.into()), || {}).is_err());
+        assert!(
+            wait_for_launcher(&crate::providers::Riot, 3, || states.next().unwrap(), || {})
+                .unwrap()
+        );
+        assert!(!wait_for_launcher(&crate::providers::Riot, 2, running, || {}).unwrap());
+        assert!(wait_for_launcher(
+            &crate::providers::Riot,
+            2,
+            || Ok(vec!["VALORANT.exe".into()]),
+            || {}
+        )
+        .is_err());
+        assert!(wait_for_launcher(
+            &crate::providers::Riot,
+            2,
+            || Err(io::ErrorKind::PermissionDenied.into()),
+            || {}
+        )
+        .is_err());
     }
 }

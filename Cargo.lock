@@ -2554,7 +2554,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "switcher-cli"
-version = "1.6.4"
+version = "1.6.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -2563,7 +2563,7 @@ dependencies = [
 
 [[package]]
 name = "switcher-core"
-version = "1.6.4"
+version = "1.6.5"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2579,7 +2579,7 @@ dependencies = [
 
 [[package]]
 name = "switcher-gui"
-version = "1.6.4"
+version = "1.6.5"
 dependencies = [
  "eframe",
  "embed-resource",
